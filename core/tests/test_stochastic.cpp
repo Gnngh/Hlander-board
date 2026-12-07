@@ -160,3 +160,73 @@ TEST_CASE("stochastic: support-free delaunay prints without supports in the buil
     CHECK(shell.rep.support.residualInterior < 1.0);
     CHECK(shell.rep.guardMass > 0);
 }
+
+TEST_CASE("stochastic: support-free voronoi foam: pointed arches and struts, in the build direction") {
+    const TriMesh cube = makeBox({0, 0, 0}, {20, 20, 20});
+    Recipe r = foam();
+    r.process = Process::Metal316L;  // 45 deg limit, layer analysis on
+    r.cell = 5;
+    r.wall = 0.8f;
+    r.guard = 0;  // the raw lattice first
+    Result plain = run(cube, r);
+    CHECK(plain.check.watertight());
+    CHECK(plain.rep.support.unsupportedArea > 100);  // random edges run every way
+
+    r.supportFree = true;
+    Result sf = run(cube, r);
+    CHECK(sf.check.watertight());
+    CHECK(sf.rep.arches > 50);         // flat edges became pointed arches
+    CHECK(sf.rep.supportStruts > 20);  // nodes with nothing below got struts
+    CHECK(sf.rep.unsupportedNodes < sf.rep.seeds / 4);
+    CHECK(sf.rep.support.unsupportedArea < 0.05 * plain.rep.support.unsupportedArea);
+    CHECK(sf.rep.overhangArea < 0.15 * plain.rep.overhangArea);
+    const double rho = sf.rep.mesh.volume / 8000;
+    CHECK(rho > 0.03);  // still a light foam
+    CHECK(rho < 0.2);
+
+    // The guard props up the few nodes left.
+    r.guard = -1;
+    Result guarded = run(cube, r);
+    CHECK(guarded.check.watertight());
+    CHECK(guarded.rep.support.residualInterior < 1.0);
+
+    // Built sideways: the same foam turned with the arrow, support-free along x.
+    r.guard = 0;
+    r.buildDir = {1, 0, 0};
+    Result side = run(cube, r);
+    CHECK(side.check.watertight());
+    CHECK(std::abs(double(side.rep.arches) - double(sf.rep.arches)) <= 0.05 * double(sf.rep.arches));
+    CHECK(side.rep.support.unsupportedArea < 0.05 * plain.rep.support.unsupportedArea);
+}
+
+TEST_CASE("stochastic: pointed voronoi cells: straight gothic holes through a vertical wall") {
+    const TriMesh wall = makeBox({0, 0, 0}, {40, 3, 30});
+    Recipe r = foam();
+    r.process = Process::Metal316L;
+    r.lattice = LatticeType::VoronoiCells;
+    r.cell = 7;
+    r.wall = 1.0f;
+    r.guard = 0;
+    Result plain = run(wall, r);
+    CHECK(plain.check.watertight());
+    CHECK(plain.rep.support.unsupportedArea > 50);  // flat-topped holes
+
+    r.supportFree = true;
+    Result sf = run(wall, r);
+    CHECK(sf.check.watertight());
+    CHECK(sf.rep.support.unsupportedArea < 0.05 * plain.rep.support.unsupportedArea);
+    const double vol = sf.rep.mesh.volume;
+    CHECK(vol > 0.1 * 3600);
+    CHECK(vol < 0.5 * 3600);
+    // The holes go straight through the wall (prisms): every facet but the wall's two faces
+    // has its normal across the wall, not slanted through it as cones around the seeds would.
+    double side = 0, slant = 0;
+    for (const auto& t : sf.soup) {
+        const Vec3 n = cross(t.v[1] - t.v[0], t.v[2] - t.v[0]);
+        const float len = length(n);
+        if (len <= 0 || std::fabs(n.y) > 0.95f * len) continue;
+        side += 0.5 * len;
+        slant += 0.5 * std::fabs(n.y);
+    }
+    CHECK(slant / side < 0.08);  // marching-cubes bevels only (cones around the seeds: ~0.23)
+}

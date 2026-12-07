@@ -33,3 +33,12 @@ jobs:
             --res 0.25 --quiet | tee vor.txt
           grep -q "closing beams along the surface" vor.txt
           ./build/cli/latticer info vor.stl | grep -q "watertight     yes"
+          ./build/cli/latticer gen box 20 -o box20.stl
+          ./build/cli/latticer run box20.stl -o vsf.stl --mode lattice --lattice voronoi --cell 5 --wall 0.8 \
+            --support-free --res 0.2 --quiet | tee vsf.txt
+          grep -q "pointed arches" vsf.txt
+          ./build/cli/latticer info vsf.stl | grep -q "watertight     yes"
+          ./build/cli/latticer run box20.stl -o vcsf.stl --mode lattice --lattice voronoi-cells --cell 6 \
+            --wall 0.8 --support-free --res 0.2 --quiet | tee vcsf.txt
+          grep -q "pointed cells" vcsf.txt
+          ./build/cli/latticer info vcsf.stl | grep -q "watertight     yes"

@@ -18,6 +18,10 @@ struct StochasticLattice {
     SeedSet walls;
     size_t candidateBeams = 0;  // before trimming to the part / the support-free angle filter
     size_t closingBeams = 0;    // beams along the surface joining cut ends (closeBeams)
+    // Support-free Voronoi foam: flat edges turned into pointed arches, struts added under
+    // nodes with nothing below them, nodes left for the guard, closing beams dropped (their
+    // arch would leave the part).
+    size_t arches = 0, supportStruts = 0, unsupportedNodes = 0, droppedClosing = 0;
     size_t memoryBytes() const { return beams.memoryBytes() + walls.memoryBytes(); }
 };
 

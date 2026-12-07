@@ -107,10 +107,13 @@ ResolvedRecipe resolveRecipe(const Recipe& in) {
         } else {
             rr.minCell = rr.maxCell = r.cell;
         }
-        if (r.supportFree && r.lattice == LatticeType::Delaunay && r.mode != DesignMode::Solid) {
-            // Only edges steep enough are kept; seeds are spread 1.5x taller so more qualify.
-            rr.zStretch = 1.5f;
-            rr.minBeamAngleDeg = rr.overhangDeg + r.supportFreeMarginDeg;
+        if (r.supportFree && r.mode != DesignMode::Solid) {
+            // Every beam (or cell ceiling) at least this steep, and cells spread taller:
+            //  delaunay: only steep neighbour pairs are kept (1.5x taller so more qualify);
+            //  voronoi: flat edges become pointed arches, struts go under hanging nodes;
+            //  voronoi-cells: cells grow pointed roofs (gothic arches) over vertical walls.
+            rr.minBeamAngleDeg = std::min(rr.overhangDeg + r.supportFreeMarginDeg, 85.0f);
+            rr.zStretch = r.lattice == LatticeType::Delaunay ? 1.5f : r.lattice == LatticeType::Voronoi ? 1.6f : 1.3f;
         } else {
             rr.minBeamAngleDeg = 0;  // random edges run in every direction
         }
@@ -177,16 +180,19 @@ std::vector<std::string> validateRecipe(const ResolvedRecipe& rr, const Box3& bo
                             rr.minCell));
         if (rr.overhangDeg > 0 && !r.supportFree && !rr.guard)
             w.push_back("random beams run in every direction, some flatter than the overhang limit: use "
-                        "--support-free (delaunay) or --guard");
+                        "--support-free or --guard");
         if (r.closeBeams && r.lattice != LatticeType::Voronoi)
             w.push_back("--close-beams applies to the voronoi lattice; ignored");
         if (r.closeBeams && r.lattice == LatticeType::Voronoi && r.mode != DesignMode::LatticeOnly)
             w.push_back("--close-beams is for lattice mode; with a skin the beams already end on it");
-        if (r.supportFree && r.lattice == LatticeType::Voronoi)
-            w.push_back("support-free Voronoi foam relies on the guard (gussets under flat edges); "
-                        "delaunay --support-free is lighter");
+        if (r.supportFree && r.lattice == LatticeType::Voronoi && !rr.guard)
+            w.push_back("support-free Voronoi without the guard: a node with no beam below it inside the "
+                        "part to strut down to stays unsupported (--guard props it up)");
     }
     if (cells) {
+        if (rr.overhangDeg > 0 && !r.supportFree && !rr.guard)
+            w.push_back("random cell walls have ceilings flatter than the overhang limit: use --support-free "
+                        "(pointed cells) or --guard");
         if (r.wall < p.minWall)
             w.push_back(fmt("wall %.2f mm is below the %.2f mm minimum for this process", r.wall, p.minWall));
         const Vec3 s = bounds.size();
@@ -208,7 +214,7 @@ std::vector<std::string> validateRecipe(const ResolvedRecipe& rr, const Box3& bo
     }
     if (r.supportFree && !rr.guard && r.mode == DesignMode::ShellInfill)
         w.push_back("support-free without the guard: the skin's ceiling has to bridge between beam tops");
-    if (r.supportFree && !strut && !rr.guard)
+    if (r.supportFree && rr.info.family == LatticeFamily::Tpms && !rr.guard)
         w.push_back("support-free TPMS without the guard: the sheets have shallow down-facing patches");
     if (rr.info.family == LatticeFamily::Tpms && r.form == LatticeForm::Sheet) {
         if (r.wall < p.minWall)

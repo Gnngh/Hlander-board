@@ -5,7 +5,7 @@ headed for Android tablets with S Pen. See [PLAN.md](PLAN.md) for the full plan.
 
 **Status:** M1 done: the core engine + command-line tool (Linux). M2 (lattice library) in
 progress: strut lattices, support-free mode with the overhang guard, and random
-(Voronoi/Delaunay) lattices are in. The Android app comes in M3.
+(Voronoi/Delaunay) lattices, support-free too, are in. The Android app comes in M3.
 
 ## Build and test
 
@@ -76,6 +76,14 @@ $B run seat.stl -o seat_vc.stl --preset PA12 --mode lattice --lattice voronoi-ce
 
 # Support-free random struts for 316L: only steep pairs are kept, the guard does the rest.
 $B run part.stl -o out.stl --lattice delaunay --cell 5 --support-free
+
+# Support-free Voronoi foam: flat edges become pointed arches (both legs at 50 deg),
+# nodes with nothing under them get a strut down to the beam below.
+$B run part.stl -o out.stl --mode lattice --lattice voronoi --cell 5 --wall 0.8 --support-free
+
+# Support-free Voronoi cells: gothic cells (vertical walls, pointed roofs), so a
+# perforated wall gets tall holes with pointed tops that build without supports.
+$B run wall.stl -o out.stl --mode lattice --lattice voronoi-cells --cell 7 --wall 1.0 --support-free
 ```
 
 Seeds near the surface are mirrored across it, so the cells end exactly on the part's
@@ -86,6 +94,13 @@ mid-surface, so the holes go straight through. `--seed N` gives another random l
 ![Graded Voronoi sole: open, and with closing beams (below, above)](docs/renders/voronoi_sole.png)
 
 ![Perforated seat with solid pad, Voronoi plate, support-free Delaunay struts](docs/renders/voronoi_plate_delaunay.png)
+
+Support-free Voronoi in 316L (overhangs below 45° in red; "unsupported" is the layer
+check, before the guard):
+
+![Voronoi foam: normal vs support-free (pointed arches + struts)](docs/renders/voronoi_support_free.png)
+
+![Voronoi cells in a 3 mm wall: normal vs gothic cells, straight through the wall](docs/renders/voronoi_cells_gothic.png)
 
 Run `latticer help` for all options: lattice types (`gyroid`, `diamond`, `schwarzp`,
 `neovius`; `:sheet` or `:network`; strut lattices; `voronoi`, `voronoi-cells`,

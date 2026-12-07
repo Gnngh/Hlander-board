@@ -47,6 +47,9 @@ struct PipelineReport {
     // Stochastic lattices.
     size_t seeds = 0;
     size_t beams = 0;
+    size_t arches = 0;            // support-free Voronoi: flat edges made pointed arches
+    size_t supportStruts = 0;     //   struts added under hanging nodes
+    size_t unsupportedNodes = 0;  //   hanging nodes left to the guard
     double secondsLattice = 0;
 
     // Internals / performance.

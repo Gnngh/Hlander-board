@@ -156,6 +156,109 @@ TEST_CASE("voronoi wall distance matches brute force below the cutoff") {
     CHECK(near > 500);
 }
 
+TEST_CASE("cone gauge: pointed roofs at the minimum slope, vertical walls side by side") {
+    const float T = std::tan(50.0f * kPi / 180);
+    ConeGauge g;
+    g.up = {0, 0, 1};
+    g.roofSlope = T;
+    // s1 at the origin, s2 straight above it, s3 beside it at the same height.
+    const std::vector<Vec3> seeds = {{0, 0, 0}, {0, 0, 20}, {8, 0, 0}};
+    SeedSet set;
+    set.build(seeds, Box3({-12, -12, -12}, {20, 12, 32}), 1.0f, 2, g);
+    // s1's roof under s2 is the cone z = 10 - T rho: a gothic arch at the minimum slope.
+    for (float x : {0.5f, 1.0f, 2.0f})
+        for (float y : {0.0f, 1.0f}) {
+            const float rho = std::sqrt(x * x + y * y);
+            CHECK(set.wallDistance({x, y, 10 - T * rho}) < 1e-3f);
+            // Just above or below it the distance grows as across a plane that steep.
+            CHECK_NEAR(set.wallDistance({x, y, 10 - T * rho + 0.3f}), 0.3f / std::sqrt(1 + T * T), 1e-3);
+            CHECK_NEAR(set.wallDistance({x, y, 10 - T * rho - 0.3f}), 0.3f / std::sqrt(1 + T * T), 1e-3);
+        }
+    // s1 and s3 side by side: the wall between them is the vertical plane x = 4.
+    for (float z : {-2.0f, 0.0f, 2.0f}) {
+        CHECK(set.wallDistance({4, 0, z}) < 1e-3f);
+        CHECK_NEAR(set.wallDistance({4.4f, 0, z}), 0.4f, 1e-3);
+        CHECK_NEAR(set.wallDistance({3.5f, 0, z}), 0.5f, 1e-3);
+    }
+}
+
+// The gauge wall distance by its definition, over every seed (no candidate lists, no pruning).
+float bruteGaugeWall(const ConeGauge& g, const std::vector<Vec3>& seeds, const std::vector<PlateAxis>& plates,
+                     const Vec3& p, float cutoff) {
+    auto pieces = [&](size_t i) { return g.eval(p - seeds[i], plates.empty() || !plates[i].on() ? nullptr : &plates[i]); };
+    size_t n1 = 0;
+    for (size_t i = 1; i < seeds.size(); ++i)
+        if (pieces(i).t() < pieces(n1).t()) n1 = i;
+    const ConeGauge::Pieces p1 = pieces(n1);
+    float wall = cutoff;
+    for (size_t q = 0; q < seeds.size(); ++q) {
+        if (q == n1) continue;
+        const ConeGauge::Pieces pq = pieces(q);
+        float dq = cutoff;
+        for (int u = 0; u < 4; ++u) {
+            float m = 0;
+            for (int v = 0; v < 4; ++v) {
+                const float diff = pq.v[v] - p1.v[u];
+                if (diff <= 0) continue;
+                const float gl = length(pq.g[v] - p1.g[u]);
+                m = std::max(m, gl > 1e-6f ? diff / gl : cutoff);
+            }
+            dq = std::min(dq, m);
+        }
+        wall = std::min(wall, dq);
+    }
+    return wall;
+}
+
+TEST_CASE("cone gauge wall distance matches its definition over all seeds") {
+    ConeGauge g;
+    g.up = normalize(Vec3{0.2f, 0.1f, 1});  // a tilted build direction
+    g.roofSlope = std::tan(50.0f * kPi / 180);
+    std::mt19937 rng(5);
+    for (int config = 0; config < 3; ++config) {
+        // 0: seeds through a block (cones); 1: seeds on the mid-plane of a vertical wall
+        // (plate axes); 2: a wall leaning 20 deg (slanted plate axes).
+        const bool wall = config > 0;
+        std::vector<Vec3> seeds;
+        if (wall) {  // jittered 4 mm grid over the wall
+            std::uniform_real_distribution<float> jit(-1.2f, 1.2f);
+            for (int i = 0; i < 8; ++i)
+                for (int k = 0; k < 8; ++k) seeds.push_back({2 + 4.0f * i + jit(rng), 0, 2 + 4.0f * k + jit(rng)});
+        } else {
+            SeedParams sp;
+            sp.domain = Box3({0, 0, 0}, {12, 12, 12});
+            sp.minSpacing = sp.maxSpacing = 3.0f;
+            seeds = poissonSeeds(sp);
+        }
+        std::vector<PlateAxis> plates;
+        if (wall) {
+            const Vec3 nf = config == 1 ? Vec3{0, 1, 0} : normalize(Vec3{0, 1, 0.36f});
+            const float vert = dot(nf, g.up), horiz = std::sqrt(1 - vert * vert);
+            for (auto& s : seeds) s.y = 1.5f + (s.z - 15) * (config == 2 ? -0.36f : 0.0f);
+            PlateAxis pa;
+            pa.across = normalize(cross(g.up, nf));
+            pa.through = nf * (1 / horiz);
+            pa.halfWidth = 2.5f / horiz;
+            plates.assign(seeds.size(), pa);
+        }
+        const float cutoff = 0.8f;
+        SeedSet set;
+        set.build(seeds, wall ? Box3({-2, -6, -2}, {32, 9, 32}) : Box3({0, 0, 0}, {12, 12, 12}), cutoff, 2, g, plates);
+        std::uniform_real_distribution<float> u(0.5f, wall ? 29.5f : 11.5f), uy(0, 3);
+        int near = 0, bad = 0;
+        for (int i = 0; i < 3000; ++i) {
+            Vec3 p{u(rng), u(rng), u(rng)};
+            if (wall) p.y = uy(rng) + (p.z - 15) * (config == 2 ? -0.36f : 0.0f);
+            const float brute = bruteGaugeWall(g, seeds, plates, p, cutoff);
+            const float got = set.wallDistance(p);
+            if (std::fabs(got - brute) > 1e-4f) ++bad;
+            near += brute < cutoff;
+        }
+        CHECK(bad == 0);
+        CHECK(near > 500);
+    }
+}
+
 TEST_CASE("mirrored seeds: cells tile the part and every cut edge meets the surface net") {
     // Seeds inside a box, each mirrored across every face within reach (as buildStochastic does
     // for a box): the interior cells must end exactly on the faces.

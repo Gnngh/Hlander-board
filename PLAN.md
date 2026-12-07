@@ -2,7 +2,8 @@
 
 > Working name: **Latticer** (placeholder, rename anytime)
 > Status: M1 (core engine + CLI) done; M2 (lattice library + toning) in progress:
-> strut lattices, overhang-safe mode and Voronoi/Delaunay lattices done
+> strut lattices, overhang-safe mode and Voronoi/Delaunay lattices (support-free
+> too: pointed arches, gothic cells) done
 
 ## 1. Vision
 
@@ -155,6 +156,10 @@ usable with every modifier (toning, painting, transforms, overhang guard).
   large open cells elsewhere *(M2)*
 - ✅ Random struts (Delaunay), support-free capable *(M2)*
 - ✅ Closing beams: the cell pattern traced on the surface *(M2)*
+- ✅ **Support-free Voronoi** for a chosen build direction *(M2)*: the foam's
+  flat edges become pointed arches and hanging nodes get struts; the cells grow
+  pointed (gothic) roofs over vertical walls, so a perforated wall gets tall
+  holes with pointed tops
 - Voronoi toned along an axis or from a point; Voronoi on the surface only
   (skin perforation of a thick part)
 
@@ -189,7 +194,8 @@ usable with every modifier (toning, painting, transforms, overhang guard).
 
 **Status:** done in the core: support-free transform, computed eligibility,
 build-direction-aware lattices, overhang measurement, **layer-sweep support
-analysis**, the **overhang guard** and support-free random struts (Delaunay).
+analysis**, the **overhang guard** and support-free random lattices (Delaunay
+struts, Voronoi foam with pointed arches, gothic Voronoi cells).
 Remaining: the red overlay in the app.
 
 Two gaps showed up when measuring real output, and both are now handled:
@@ -250,7 +256,9 @@ without supports.
    are BCC, BCC-Z, diamond-strut and rhombic (1.69× stretch), and FCC, FCC-Z,
    octet and octahedron (1.19×). Not eligible: cubic (only pillars left) and
    Kelvin. Every new strut lattice added to the library is checked
-   automatically, and Voronoi will get the same angle filter.
+   automatically. Random lattices have their own rules (below, Stochastic
+   lattices): Delaunay keeps steep pairs, Voronoi foam turns flat edges into
+   pointed arches, Voronoi cells grow pointed roofs.
 2. ✅ **Overhang guard on any lattice** (above). This is what makes TPMS
    support-free: every TPMS surface has shallow down-facing patches somewhere,
    and the guard thickens them into ≥50° gussets. In the gallery TPMS shows as
@@ -330,8 +338,31 @@ library B still use their analytic periodic field; moving them onto the engine
   square through the plate: mean wall tilt 0.016 vs. 0.158 without.
 - **Voronoi cell walls** use a wall-distance field (distance to the nearest
   bisector plane, from per-grid-cell candidate lists), from the interior seeds.
+- **Build frame:** seeds, mirrors and the diagram live in the build-direction
+  frame with the height divided by the stretch ("Q space"), so the support-free
+  variants follow the arrow (a cube built along +X gives the same foam, turned).
+  Mirrors are reflections in Q space, so cells still end exactly on the surface.
 - **Support-free Delaunay:** seeds are spread 1.5× taller in the build direction
   and only pairs at ≥ limit + 5° are kept; the guard covers the rest.
+- **Support-free Voronoi foam:** cells 1.6× taller. Every edge flatter than
+  limit + 5° becomes a **pointed arch**: two legs at exactly that angle meeting
+  above it (closing beams whose arch would leave the part are dropped, so no
+  flat bridges along a top face). Then, from the plate up, every node with no
+  beam coming up into it gets a **support strut** down to the highest point of
+  an already-built beam inside its downward cone, staying inside the part
+  (or straight down to the plate). Nodes with nothing to stand on are left to
+  the guard, and counted.
+- **Support-free Voronoi cells (gothic cells):** the cells grow by a cone gauge
+  instead of the Euclidean distance: t = max(h + k ρ, −h + ε ρ) (h along the
+  build direction, ρ across, k = 2·tan(limit + 5°) + ε). Side by side, cells
+  meet in vertical walls; a cell meets the one above it in a pointed roof at
+  least limit + 5° steep. The wall field is (t_q − t_1) / |∇t_q − ∇t_1|, with
+  each cone taken as the largest of four planes so the crease on a seed's axis is
+  exact; tests check it against the definition over all seeds. Seeds on the
+  mid-surface of a near-vertical thin wall measure ρ along the wall only, so the
+  holes go straight through as prisms with gothic tops (slanted facets 5% of
+  the hole sides, all marching-cubes bevels, vs. 23% with plain cones). Cells
+  are 1.3× taller.
 
 Measured:
 
@@ -342,6 +373,17 @@ Measured:
 | Seat plate, `voronoi-cells`, painted pad solid, cells 4 → 10 mm | 198 seeds, 7.7 g of 18.9 g; watertight |
 | 24 mm cube, exposed SF Delaunay, 316L | 0.6 mm² flagged by the layer check, guard leaves 0 inside |
 | 24 mm cube, skin + SF Delaunay | ceiling 442 mm² → guard adds 4.4 g → 0 inside |
+| 24 mm cube, exposed Voronoi foam, 316L, cell 5, beam 0.8 | normal: 310 mm² unsupported (layer check), 643 mm² below 45° |
+| same, `--support-free` | 305 arches, 125 struts, 11 nodes left: 2.8 mm² unsupported, 36 mm² below 45°; guard adds 0.04 g → 0.1 mm² inside |
+| 60×3×40 wall, `voronoi-cells` 7 mm, 316L | normal: 350 mm² unsupported; gothic cells: 2.5 mm², guard adds 0.01 g → 0 inside |
+| 24 mm cube, `voronoi-cells` 6 mm (closed foam) | normal: 461 mm²; gothic cells: 6.3 mm² |
+
+Cost: the gothic-cell wall field is ~3.5× slower per point than the Euclidean
+one (more candidates and four planes per cone); a 316L shoe-holder lace meshes
+in 6.8 s instead of 1.0 s on 4 cores. Tightening the candidate bound (it is
+loose: 0.7× the radius still gives exact results) is the next speed-up.
+On thin curved walls the foam variant leaves more nodes to the guard (struts
+have little room inside a 3 mm wall); gothic cells suit perforated walls better.
 
 ### Masking (paint = keep solid)
 - ✅ M1: `solid pad`. Material within *N* mm of the painted surface stays
@@ -461,7 +503,8 @@ PLAN.md
 - Volume, mass, weight-saved stats; 316L/PA12 presets; printability warnings;
   JSON report; preview renderer (`tools/render_stl.py`).
 - 21 unit/integration tests (watertightness, seams, volumes, grading, paint).
-  38 by now, with support analysis, guard, beams and Voronoi.
+  42 by now, with support analysis, guard, beams, Voronoi and support-free
+  Voronoi.
 
 ### M2: Lattice library and toning (core + CLI)
 - Beam engine (§5a): ✅ beam graph → distance field with node fillets, tapered
@@ -471,13 +514,14 @@ PLAN.md
   solid rim.
 - ✅ Voronoi foam (struts and cells) and Delaunay struts with **toned seed
   density**, mirrored-seed boundary conformity, closing beams, thin-plate
-  perforation, support-free Delaunay.
+  perforation, support-free Delaunay, support-free Voronoi foam (pointed
+  arches + struts) and gothic Voronoi cells, all in the build frame.
 - **Cell-size toning** for TPMS and struts (phase-correct).
 - More TPMS (library A), conformal cylindrical and spherical mapping (E).
 - **Overhang-safe mode:** ✅ build direction, support-free transform and
   computed eligibility, 10 strut lattices, overhang measurement, layer-sweep
   support analysis, overhang guard (ceilings, TPMS, islands), support-free
-  random struts.
+  random lattices (Delaunay, Voronoi foam, Voronoi cells).
 - Mesh simplification (meshoptimizer) on export: thin-walled lattices produce
   very large STLs (a 60 mm bracket ≈ 900 MB raw).
 

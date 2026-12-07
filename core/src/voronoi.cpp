@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 #include <stdexcept>
 
@@ -462,11 +463,11 @@ VoronoiDiagram computeVoronoi(const std::vector<Vec3>& seeds, const Box3& domain
                 if (dot(nin, nin) == 0) continue;
                 for (size_t i = 0; i < f.v.size(); ++i) {
                     const int64_t nb = f.nb[i];
-                    Vec3d inward = nin;
+                    Vec3d inward = nin, n2 = nin;
                     if (mirrorOf(nb, int64_t(si))) {
                         if (uint64_t(nb) <= fi) continue;
                         // Offset along the bisector, the same depth below both faces.
-                        const Vec3d n2 = inwardOf(uint32_t(nb));
+                        n2 = inwardOf(uint32_t(nb));
                         inward = (nin + n2) * (1.0 / std::max(0.2, 1.0 + dot(nin, n2)));
                     } else {
                         const int64_t other = family(nb);
@@ -476,7 +477,7 @@ VoronoiDiagram computeVoronoi(const std::vector<Vec3>& seeds, const Box3& domain
                     const Vec3d& b = f.v[(i + 1) % f.v.size()];
                     const Vec3d d = b - a;
                     if (dot(d, d) < minEdge2) continue;
-                    surface[size_t(tid)].push_back({a.toFloat(), b.toFloat(), inward.toFloat()});
+                    surface[size_t(tid)].push_back({a.toFloat(), b.toFloat(), inward.toFloat(), nin.toFloat(), n2.toFloat()});
                 }
                 continue;
             }
@@ -504,8 +505,60 @@ VoronoiDiagram computeVoronoi(const std::vector<Vec3>& seeds, const Box3& domain
 
 // ---- wall distance field -------------------------------------------------------------------
 
-void SeedSet::build(std::vector<Vec3> seeds, const Box3& domain, float cutoff, int threads) {
+ConeGauge::Pieces ConeGauge::eval(const Vec3& v, const PlateAxis* plate) const {
+    const float h = dot(v, up);
+    float rho;
+    Vec3 grho{0, 0, 0};
+    if (plate) {
+        // Across the wall only; through it, only beyond its half width.
+        const float a = dot(v, plate->across), b = dot(v, plate->through);
+        const float q = std::max(0.0f, std::fabs(b) - plate->halfWidth);
+        rho = std::sqrt(a * a + q * q);
+        if (rho > 1e-12f) grho = (plate->across * a + plate->through * (b < 0 ? -q : q)) * (1.0f / rho);
+    } else {
+        const Vec3 across = v - up * h;
+        rho = length(across);
+        if (rho > 1e-12f) grho = across * (1.0f / rho);
+    }
+    const float kk = k();
+    return {{h + kk * rho, h - kk * rho, -h + eps * rho, -h - eps * rho},
+            {up + grho * kk, up - grho * kk, grho * eps - up, grho * -eps - up}};
+}
+
+float ConeGauge::t(const Vec3& v, const PlateAxis* plate) const {
+    const float h = dot(v, up);
+    float rho;
+    if (plate) {
+        const float a = dot(v, plate->across), q = std::max(0.0f, std::fabs(dot(v, plate->through)) - plate->halfWidth);
+        rho = std::sqrt(a * a + q * q);
+    } else {
+        rho = length(v - up * h);
+    }
+    return std::max(h + k() * rho, -h + eps * rho);
+}
+
+float ConeGauge::lipschitz(float throughScale) const {
+    const float kk = k();
+    // grad rho is horizontal with unit length, or (wall seeds) up to |through| long.
+    return throughScale > 1 ? 1 + kk * throughScale : std::sqrt(1 + kk * kk);
+}
+
+float ConeGauge::minRatio() const {
+    // Smallest t / sqrt(h^2 + rho^2): where the two branches meet (h = -roofSlope rho), or
+    // straight up / down.
+    const float a = roofSlope;
+    return std::min(1.0f, (a + eps) / std::sqrt(1 + a * a));
+}
+
+void SeedSet::build(std::vector<Vec3> seeds, const Box3& domain, float cutoff, int threads, const ConeGauge& gauge,
+                    std::vector<PlateAxis> plates) {
     seeds_ = std::move(seeds);
+    gauge_ = gauge;
+    plates_.clear();
+    if (gauge_.on()) {
+        gauge_.up = normalize(gauge_.up);
+        if (plates.size() == seeds_.size()) plates_ = std::move(plates);
+    }
     cutoff_ = cutoff;
     start_.clear();
     index_.clear();
@@ -514,7 +567,9 @@ void SeedSet::build(std::vector<Vec3> seeds, const Box3& domain, float cutoff, i
     const float mean = float(std::cbrt(double(size.x) * size.y * size.z / double(seeds_.size())));
     PointGrid grid;
     grid.build(seeds_, domain, mean);
-    cell_ = std::max(mean * 0.5f, cutoff * 0.5f);
+    // The cone gauge is strongly anisotropic (its candidate bound is loose), so it gets a finer
+    // grid: shorter candidate lists for a little more memory.
+    cell_ = std::max(mean * (gauge_.on() ? 0.3f : 0.5f), cutoff * 0.5f);
     for (;;) {
         for (int a = 0; a < 3; ++a) dims_[a] = std::max(1, int(std::ceil(size[a] / cell_)));
         if (double(dims_[0]) * dims_[1] * dims_[2] <= 16e6) break;
@@ -529,14 +584,52 @@ void SeedSet::build(std::vector<Vec3> seeds, const Box3& domain, float cutoff, i
                   k = int(c / (size_t(dims_[0]) * dims_[1]));
         return origin_ + Vec3{(i + 0.5f) * cell_, (j + 0.5f) * cell_, (k + 0.5f) * cell_};
     };
-    // A seed can matter for points in the cell only within d1 + 2 hd + 2 cutoff of the centre.
-    std::vector<float> reach(ncell);
+    // Candidates of a cell: every seed that can be nearest, or have its wall within the cutoff,
+    // somewhere in the cell.
+    //  Euclidean: within d1 + 2 hd + 2 cutoff of the centre.
+    //  Gauge (G-Lipschitz): t_j(c) <= t_1(c) + 2 G (hd + cutoff), since the wall distance is
+    //  (t_j - t_1) / |grad t_j - grad t_1| and |grad t_j - grad t_1| <= 2 G. A seed with
+    //  t <= B lies within B / gmin (wall seeds: (2 + c) B / gmin + half width, c = |through|
+    //  vertical part) of the point.
+    float throughScale = 1, slant = 0, halfWidth = 0;
+    for (const auto& pa : plates_)
+        if (pa.on()) {
+            const float ts = length(pa.through);
+            throughScale = std::max(throughScale, ts);
+            slant = std::max(slant, std::sqrt(std::max(0.0f, ts * ts - 1)));
+            halfWidth = std::max(halfWidth, pa.halfWidth);
+        }
+    const bool wallSeeds = throughScale > 1 || halfWidth > 0;
+    const float G = gauge_.on() ? gauge_.lipschitz(throughScale) : 1, gmin = gauge_.on() ? gauge_.minRatio() : 1;
+    prune_ = 2 * G * cutoff;
+    lip_ = G;
+    auto radiusOf = [&](float B) { return wallSeeds ? (2 + slant) * B / gmin + halfWidth : B / gmin; };
+    std::vector<float> reach(ncell), bound(ncell);
     std::vector<uint32_t> count(ncell + 1, 0);
+    auto visit = [&](size_t c, auto&& fn) {
+        const Vec3 p = centre(c);
+        if (!gauge_.on()) {
+            grid.forEachNear(p, reach[c], [&](uint32_t j, float) { fn(j); });
+            return;
+        }
+        grid.forEachNear(p, reach[c], [&](uint32_t j, float) {
+            if (gaugeT(p, j) <= bound[c]) fn(j);
+        });
+    };
     parallelFor(ncell, threads, [&](size_t c, int) {
         const Vec3 p = centre(c);
-        reach[c] = grid.nearest(p) + 2 * hd + 2 * cutoff;
+        const float d1 = grid.nearest(p);
+        if (gauge_.on()) {
+            float t1 = std::numeric_limits<float>::max();
+            grid.forEachNear(p, radiusOf(G * d1) * 1.0001f + 1e-6f,
+                             [&](uint32_t j, float) { t1 = std::min(t1, gaugeT(p, j)); });
+            bound[c] = t1 + 2 * G * (hd + cutoff);
+            reach[c] = radiusOf(bound[c]);
+        } else {
+            reach[c] = d1 + 2 * hd + 2 * cutoff;
+        }
         uint32_t m = 0;
-        grid.forEachNear(p, reach[c], [&](uint32_t, float) { ++m; });
+        visit(c, [&](uint32_t) { ++m; });
         count[c + 1] = m;
     });
     for (size_t c = 0; c < ncell; ++c) count[c + 1] += count[c];
@@ -544,11 +637,12 @@ void SeedSet::build(std::vector<Vec3> seeds, const Box3& domain, float cutoff, i
     index_.resize(start_[ncell]);
     parallelFor(ncell, threads, [&](size_t c, int) {
         uint32_t w = start_[c];
-        grid.forEachNear(centre(c), reach[c], [&](uint32_t j, float) { index_[w++] = j; });
+        visit(c, [&](uint32_t j) { index_[w++] = j; });
     });
 }
 
 float SeedSet::wallDistance(const Vec3& p) const {
+    constexpr uint32_t kNoSeed = 0xffffffffu;
     if (seeds_.empty()) return cutoff_;
     const int i = int(std::floor((p.x - origin_.x) * invCell_));
     const int j = int(std::floor((p.y - origin_.y) * invCell_));
@@ -557,6 +651,61 @@ float SeedSet::wallDistance(const Vec3& p) const {
     const size_t c = (size_t(k) * dims_[1] + j) * dims_[0] + i;
     const uint32_t b = start_[c], e = start_[c + 1];
     if (e - b < 2) return cutoff_;
+    float wall = cutoff_;
+    if (gauge_.on()) {
+        // Values first (kept for the usual short lists), then the full planes only for cells
+        // close enough to matter: a wall within w needs t_q - t_1 < |grad diff| w <= 2 G w.
+        constexpr uint32_t kBuf = 256;
+        float tv[kBuf];
+        const uint32_t cnt = e - b;
+        const bool buffered = cnt <= kBuf;
+        uint32_t nearest = index_[b], second = kNoSeed;
+        float t1 = std::numeric_limits<float>::max(), t2 = t1;
+        for (uint32_t n = 0; n < cnt; ++n) {
+            const float t = gaugeT(p, index_[b + n]);
+            if (buffered) tv[n] = t;
+            if (t < t1) {
+                t2 = t1;
+                second = nearest;
+                t1 = t;
+                nearest = index_[b + n];
+            } else if (t < t2) {
+                t2 = t;
+                second = index_[b + n];
+            }
+        }
+        // Cell q is where t_q < t_1. Both are the largest of four planes (Pieces), so it is
+        // the union over t_1's planes c of {all of t_q's planes below c}. First-order distance
+        // to it: min over c of max over q's planes of (plane - c) / |grad plane - grad c|.
+        const ConeGauge::Pieces p1 = gaugeOf(p, nearest);
+        auto wallTo = [&](uint32_t q) {
+            const ConeGauge::Pieces pq = gaugeOf(p, q);
+            float dq = wall;
+            for (int u = 0; u < 4; ++u) {
+                if (t1 - p1.v[u] > prune_) continue;  // only reaches beyond the cutoff
+                float m = 0;
+                for (int v = 0; v < 4 && m < dq; ++v) {
+                    const float diff = pq.v[v] - p1.v[u];
+                    if (diff <= 0) continue;
+                    const float gl = length(pq.g[v] - p1.g[u]);
+                    m = std::max(m, gl > 1e-6f ? diff / gl : cutoff_);
+                }
+                dq = std::min(dq, m);
+            }
+            wall = std::min(wall, dq);
+        };
+        // The second nearest first: its wall is usually the nearest, which then rules out
+        // most of the others by their values alone.
+        const float reach = 2 * lip_;
+        if (second != kNoSeed && t2 - t1 < reach * wall) wallTo(second);
+        for (uint32_t n = 0; n < cnt; ++n) {
+            const uint32_t q = index_[b + n];
+            if (q == nearest || q == second) continue;
+            const float tq = buffered ? tv[n] : gaugeT(p, q);
+            if (tq - t1 < reach * wall) wallTo(q);
+        }
+        return wall;
+    }
     uint32_t nearest = index_[b];
     float d1 = length2(seeds_[nearest] - p);
     for (uint32_t n = b + 1; n < e; ++n) {
@@ -567,7 +716,6 @@ float SeedSet::wallDistance(const Vec3& p) const {
         }
     }
     const Vec3 s1 = seeds_[nearest];
-    float wall = cutoff_;
     for (uint32_t n = b; n < e; ++n) {
         const uint32_t q = index_[n];
         if (q == nearest) continue;
@@ -581,7 +729,8 @@ float SeedSet::wallDistance(const Vec3& p) const {
 }
 
 size_t SeedSet::memoryBytes() const {
-    return seeds_.size() * sizeof(Vec3) + (start_.size() + index_.size()) * sizeof(uint32_t);
+    return seeds_.size() * sizeof(Vec3) + plates_.size() * sizeof(PlateAxis) +
+           (start_.size() + index_.size()) * sizeof(uint32_t);
 }
 
 }  // namespace lat

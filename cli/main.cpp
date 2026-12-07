@@ -53,7 +53,9 @@ Run options:
 Print orientation (the app's build-direction arrow):
   --build-dir X,Y,Z         "up" on the printer, away from the plate (default 0,0,1)
   --support-free            make the lattice print without supports in that direction
-                            (struts: removes flat beams, stretches the cell; all: guard on)
+                            (struts: removes flat beams, stretches the cell; voronoi:
+                            pointed arches + struts; voronoi-cells: pointed cells;
+                            all: guard on)
   --overhang DEG            overhang limit from the plate (default: preset, 316L = 45)
   --guard / --no-guard      overhang guard: grow gussets under anything unsupported, inside
                             the part (default: on with --support-free)
@@ -175,8 +177,9 @@ int cmdLattices(int argc, char** argv) {
         if (li.family == LatticeFamily::Tpms) {
             sf = "via guard (thickens flat patches)";
         } else if (li.family == LatticeFamily::Stochastic) {
-            sf = li.type == LatticeType::Delaunay ? "YES  steep random edges only"
-                                                  : "via guard (gussets under flat parts)";
+            sf = li.type == LatticeType::Delaunay  ? "YES  steep random edges only"
+                 : li.type == LatticeType::Voronoi ? "YES  pointed arches + struts"
+                                                   : "YES  pointed (gothic) cells";
         } else {
             auto beams = strutCell(li.type);
             SupportFreeResult r = makeSupportFree(beams, limit + 5);
@@ -322,6 +325,9 @@ int cmdRun(int argc, char** argv) {
     if (rc.supportFree && strut)
         std::printf(", SUPPORT-FREE (cell stretched %.2fx up, %d flat beams removed, flattest beam %.0f deg)",
                     rep.resolved.zStretch, rep.resolved.removedBeams, rep.resolved.minBeamAngleDeg);
+    else if (rc.supportFree && rep.resolved.info.family == LatticeFamily::Stochastic)
+        std::printf(", SUPPORT-FREE (cells %.1fx taller, every beam/ceiling >= %.0f deg)", rep.resolved.zStretch,
+                    rep.resolved.minBeamAngleDeg);
     else if (rc.supportFree)
         std::printf(", SUPPORT-FREE (upright lattice)");
     else if (strut)
@@ -340,9 +346,17 @@ int cmdRun(int argc, char** argv) {
     if (rc.cellRamp.source != WallRamp::Source::None)
         std::printf("Cells     %.2f -> %.2f mm over %.1f mm from %s\n", rc.cellRamp.nearCell, rc.cellRamp.farCell,
                     rc.cellRamp.distance, rc.cellRamp.source == WallRamp::Source::Skin ? "skin" : "painted surface");
-    if (rep.seeds)
+    if (rep.seeds) {
         std::printf("Random    %zu seeds, %zu beams%s (%.1f s)\n", rep.seeds, rep.beams,
                     rc.closeBeams && rc.lattice == LatticeType::Voronoi ? " (incl. closing beams along the surface)" : "", rep.secondsLattice);
+        if (rc.supportFree && rc.lattice == LatticeType::Voronoi)
+            std::printf("Support   %zu flat edges made pointed arches, %zu struts under hanging nodes, %zu left "
+                        "to the guard; every beam >= %.0f deg\n",
+                        rep.arches, rep.supportStruts, rep.unsupportedNodes, rep.resolved.minBeamAngleDeg);
+        if (rc.supportFree && rc.lattice == LatticeType::VoronoiCells)
+            std::printf("Support   pointed cells: vertical walls, roofs >= %.0f deg, %.1fx taller than wide\n",
+                        rep.resolved.minBeamAngleDeg, rep.resolved.zStretch);
+    }
     std::printf("Grid      %.3f mm (part field %.3f mm)\n", rc.voxel, rc.partVoxel);
     if (opt.dryRun) {
         std::printf("Estimate  ~%s triangles (~%.0f MB STL)\n", human(rep.estimatedTriangles).c_str(),
