@@ -26,6 +26,7 @@ Usage:
   latticer gen <box|sphere|cylinder|bracket> <size_mm> -o <out.stl>
                                                  generate a test part
   latticer presets                               list process presets
+  latticer lattices [--overhang DEG]             lattice gallery, incl. support-free eligibility
 
 Run options:
   --preset 316L|PA12        process preset (default 316L)
@@ -34,15 +35,20 @@ Run options:
                             lattice = exposed lattice clipped to the part, no skin
                             solid  = remesh only
   --shell MM                skin thickness (default: preset)
-  --lattice TYPE[:FORM]     gyroid | diamond | schwarzp | neovius ; FORM sheet|network
+  --lattice TYPE[:FORM]     see 'latticer lattices'; TPMS FORM sheet|network
   --cell MM                 cell size (default 5)
-  --wall MM                 sheet wall thickness (default 1.25 x preset minimum)
+  --wall MM                 sheet wall / beam diameter (default from preset minimum)
   --net-offset MM           network form: grow (+) or shrink (-) the solid side
   --blend MM                fillet radius between skin and lattice (default auto)
   --rotate X,Y,Z            rotate the lattice (degrees)
   --shift X,Y,Z             shift the lattice origin (mm)
   --grade SRC:NEAR:FAR:DIST grade wall thickness from NEAR to FAR over DIST mm,
                             SRC = skin (depth below the surface) or paint
+Print orientation (the app's build-direction arrow):
+  --build-dir X,Y,Z         "up" on the printer, away from the plate (default 0,0,1)
+  --support-free            make the lattice print without supports in that direction
+                            (strut lattices; removes flat beams, stretches the cell)
+  --overhang DEG            overhang limit from the plate (default: preset, 316L = 45)
 Painted regions (S Pen emulation; repeat --paint to combine):
   --paint normal:nx,ny,nz[:deg]   faces pointing along a direction
   --paint seed:x,y,z[:deg]        tap-fill: the smooth face nearest a point
@@ -149,6 +155,33 @@ int cmdPresets() {
     return 0;
 }
 
+int cmdLattices(int argc, char** argv) {
+    float limit = 45;
+    for (int i = 2; i < argc; ++i)
+        if (!std::strcmp(argv[i], "--overhang") && i + 1 < argc) limit = toFloat(argv[++i], "--overhang");
+    std::printf("%-15s %-22s %-6s %-34s %s\n", "id", "name", "family",
+                ("support-free at " + std::to_string(int(limit)) + " deg (+5 margin)").c_str(), "look");
+    for (const auto& li : latticeCatalogue()) {
+        std::string sf;
+        if (li.family == LatticeFamily::Tpms) {
+            sf = "no (surfaces face down somewhere)";
+        } else {
+            auto beams = strutCell(li.type);
+            SupportFreeResult r = makeSupportFree(beams, limit + 5);
+            char buf[96];
+            if (r.eligible)
+                std::snprintf(buf, sizeof buf, "YES  stretch %.2fx, -%d beams", r.zStretch, r.removed);
+            else
+                std::snprintf(buf, sizeof buf, "no (%s)", r.reason.c_str());
+            sf = buf;
+            if (sf.size() > 34) sf = sf.substr(0, 31) + "...";
+        }
+        std::printf("%-15s %-22s %-6s %-34s %s\n", li.id, li.name,
+                    li.family == LatticeFamily::Tpms ? "TPMS" : "strut", sf.c_str(), li.look);
+    }
+    return 0;
+}
+
 int cmdRun(int argc, char** argv) {
     if (argc < 3) die("run needs an input STL");
     std::string in = argv[2], out, jsonPath;
@@ -170,7 +203,7 @@ int cmdRun(int argc, char** argv) {
             std::string v = next(), form;
             auto c = v.find(':');
             if (c != std::string::npos) { form = v.substr(c + 1); v = v.substr(0, c); }
-            if (!parseTpmsType(v, r.lattice)) die("unknown lattice '" + v + "'");
+            if (!parseLatticeType(v, r.lattice)) die("unknown lattice '" + v + "' (see latticer lattices)");
             if (form == "network") r.form = LatticeForm::Network;
             else if (form.empty() || form == "sheet") r.form = LatticeForm::Sheet;
             else die("unknown lattice form '" + form + "'");
@@ -202,6 +235,9 @@ int cmdRun(int argc, char** argv) {
             paintRules.push_back(rule);
         }
         else if (a == "--align-paint") r.alignToPaint = true;
+        else if (a == "--build-dir") r.buildDir = toVec(next(), "--build-dir");
+        else if (a == "--support-free") r.supportFree = true;
+        else if (a == "--overhang") r.overhangDeg = toFloat(next(), "--overhang");
         else if (a == "--solid-pad") r.solidPad = toFloat(next(), "--solid-pad");
         else if (a == "--res") r.voxel = toFloat(next(), "--res");
         else if (a == "--part-res") r.partVoxel = toFloat(next(), "--part-res");
@@ -253,9 +289,20 @@ int cmdRun(int argc, char** argv) {
     std::printf("\nInput     %s  (%.1f x %.1f x %.1f mm, %zu tris%s)\n", in.c_str(), sz.x, sz.y, sz.z,
                 rep.partCheck.triangles, rep.partCheck.watertight() ? "" : ", NOT watertight");
     std::printf("Process   %s\n", rep.resolved.preset.name);
-    std::printf("Design    %s, %s %s, cell %.2f mm, wall %.2f mm, shell %.2f mm, blend %.2f mm\n",
-                designModeName(rc.mode), tpmsName(rc.lattice),
-                rc.form == LatticeForm::Sheet ? "sheet" : "network", rc.cell, rc.wall, rc.shell, rc.blend);
+    const bool strut = rep.resolved.info.family == LatticeFamily::Strut;
+    std::printf("Design    %s, %s%s, cell %.2f mm, %s %.2f mm, shell %.2f mm, blend %.2f mm\n",
+                designModeName(rc.mode), rep.resolved.info.name,
+                strut ? "" : (rc.form == LatticeForm::Sheet ? " sheet" : " network"), rc.cell,
+                strut ? "beam" : "wall", rc.wall, rc.shell, rc.blend);
+    const Vec3 bd = rep.resolved.buildDir;
+    std::printf("Build     up = (%.2f, %.2f, %.2f)", bd.x, bd.y, bd.z);
+    if (rep.resolved.overhangDeg > 0) std::printf(", overhang limit %.0f deg", rep.resolved.overhangDeg);
+    if (rc.supportFree)
+        std::printf(", SUPPORT-FREE (cell stretched %.2fx up, %d flat beams removed, flattest beam %.0f deg)",
+                    rep.resolved.zStretch, rep.resolved.removedBeams, rep.resolved.minBeamAngleDeg);
+    else if (strut)
+        std::printf(", flattest beam %.0f deg", rep.resolved.minBeamAngleDeg);
+    std::printf("\n");
     if (rc.ramp.source != WallRamp::Source::None)
         std::printf("Grading   wall %.2f -> %.2f mm over %.1f mm from %s\n", rc.ramp.nearWall,
                     rc.ramp.farWall, rc.ramp.distance,
@@ -274,6 +321,13 @@ int cmdRun(int argc, char** argv) {
                     human(double(rep.mesh.triangles)).c_str(), (84 + 50.0 * rep.mesh.triangles) / 1e6);
         std::printf("Mass      %.2f g -> %.2f g  (%.1f%% lighter)\n", rep.partMass, rep.outputMass,
                     rep.weightSaved * 100);
+        if (rep.overhangChecked) {
+            const double total = rep.mesh.area;
+            std::printf("Overhang  %.1f mm2 below %.0f deg (%.2f%% of the surface; %.0f mm2 faces down, "
+                        "%.0f mm2 on the plate)\n",
+                        rep.overhangArea, rep.resolved.overhangDeg,
+                        total > 0 ? 100.0 * rep.overhangArea / total : 0.0, rep.downFacingArea, rep.plateArea);
+        }
         std::printf("Time      %.1f s total (fields %.1f s, meshing %.1f s), field memory %.0f MB\n",
                     total, rep.secondsFields, rep.secondsMeshing, rep.fieldMemoryBytes / 1048576.0);
     }
@@ -298,6 +352,7 @@ int main(int argc, char** argv) {
         if (cmd == "info") return cmdInfo(argc, argv);
         if (cmd == "gen") return cmdGen(argc, argv);
         if (cmd == "presets") return cmdPresets();
+        if (cmd == "lattices") return cmdLattices(argc, argv);
         if (cmd == "help" || cmd == "--help" || cmd == "-h") {
             std::fputs(kUsage, stdout);
             return 0;

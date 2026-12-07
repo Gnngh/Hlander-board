@@ -29,6 +29,16 @@ $B info bracket_lattice.stl          # watertight check, volume, size
 python3 tools/render_stl.py bracket_lattice.stl preview.png --clip "z>18"   # section preview
 ```
 
+Support-free lattices for metal, for a chosen print direction:
+
+```sh
+$B lattices                                   # gallery + which are support-free at 45 deg
+$B run part.stl -o out.stl --lattice bcc --cell 6 --wall 0.8 --support-free --build-dir 0,0,1
+python3 tools/render_stl.py out.stl check.png --overhang 0,0,1:45   # overhangs in red
+```
+
+![Normal BCC vs support-free BCC, overhangs in red](docs/renders/bcc_support_free.png)
+
 Run `latticer help` for all options: lattice types (`gyroid`, `diamond`, `schwarzp`,
 `neovius`; `:sheet` or `:network`), modes (`shell`, `lattice`, `solid`), toning, painting
 rules, resolution, JSON report.

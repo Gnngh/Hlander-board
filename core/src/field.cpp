@@ -129,6 +129,21 @@ Arg FieldBuilder::tpms(TpmsType type, const P3& p, Arg cellSize) {
     return emit(Op::Tpms, p.x, cellSize, {}, int32_t(type));
 }
 
+Arg FieldBuilder::struts(const P3& p, const std::vector<Vec3>& beams, float zStretch, float fillet,
+                         Arg cellSize, Arg radius) {
+    requireP3(p);
+    if (beams.empty() || beams.size() % 2) throw std::invalid_argument("struts: need endpoint pairs");
+    const int32_t offset = int32_t(prog_.params.size());
+    prog_.params.push_back(float(beams.size() / 2));
+    prog_.params.push_back(zStretch);
+    prog_.params.push_back(fillet);
+    for (size_t i = 0; i < beams.size(); i += 2) {
+        const Vec3 a = beams[i], d = beams[i + 1] - beams[i];
+        for (float v : {a.x, a.y, a.z, d.x, d.y, d.z}) prog_.params.push_back(v);
+    }
+    return emit(Op::Struts, p.x, cellSize, radius, offset);
+}
+
 Program FieldBuilder::finish(Arg out) {
     prog_.out = out;
     Program p = std::move(prog_);
@@ -139,7 +154,7 @@ Program FieldBuilder::finish(Arg out) {
 std::string Program::disassemble() const {
     static const char* names[] = {"copy", "add", "sub", "mul", "div", "min", "max", "abs", "neg",
                                   "smin", "smax", "clamp", "lerp", "smoothstep", "transform",
-                                  "partdist", "paintdist", "tpms"};
+                                  "partdist", "paintdist", "tpms", "struts"};
     auto arg = [](const Arg& a) {
         std::ostringstream s;
         if (a.isReg()) s << "r" << a.reg; else s << a.imm;
@@ -151,6 +166,7 @@ std::string Program::disassemble() const {
             << ", " << arg(in.c);
         if (in.op == Op::Tpms) out << "  [" << tpmsName(TpmsType(in.ival)) << "]";
         if (in.op == Op::PaintDist || in.op == Op::Transform) out << "  [" << in.ival << "]";
+        if (in.op == Op::Struts) out << "  [" << int(params[size_t(in.ival)]) << " beams, z-stretch " << params[size_t(in.ival) + 1] << "]";
         out << "\n";
     }
     out << "out = " << arg(this->out) << "\n";
@@ -278,6 +294,40 @@ void Evaluator::evalBatch(const float* x, const float* y, const float* z, float*
                 const TpmsType t = TpmsType(in.ival);
                 for (int i = 0; i < n; ++i)
                     d[i] = tpmsDistance(t, px[i], px[i + kBatch], px[i + 2 * kBatch], cell[i]);
+                break;
+            }
+            case Op::Struts: {
+                const float* P = &prog_.params[size_t(in.ival)];
+                const int nb = int(P[0]);
+                const float zs = P[1], fillet = P[2];
+                const float* S = P + 3;
+                const float* px = R + size_t(in.a.reg) * kBatch;
+                auto cell = get(in.b, 1);
+                auto rad = get(in.c, 2);
+                for (int i = 0; i < n; ++i) {
+                    const float cx = cell[i], cz = cell[i] * zs;
+                    // Position inside the current cell, in world units.
+                    const float ux = px[i] / cx, uy = px[i + kBatch] / cx, uz = px[i + 2 * kBatch] / cz;
+                    const float lx = (ux - std::floor(ux)) * cx, ly = (uy - std::floor(uy)) * cx,
+                                lz = (uz - std::floor(uz)) * cz;
+                    float d1 = 1e30f, d2 = 1e30f;
+                    for (int k = 0; k < nb; ++k) {
+                        const float* b = S + 6 * k;
+                        const float ax = b[0] * cx, ay = b[1] * cx, az = b[2] * cz;
+                        const float bx = b[3] * cx, by = b[4] * cx, bz = b[5] * cz;
+                        const float pax = lx - ax, pay = ly - ay, paz = lz - az;
+                        const float bb = bx * bx + by * by + bz * bz;
+                        float h = (pax * bx + pay * by + paz * bz) / bb;
+                        h = h < 0 ? 0 : (h > 1 ? 1 : h);
+                        const float qx = pax - bx * h, qy = pay - by * h, qz = paz - bz * h;
+                        const float dd = qx * qx + qy * qy + qz * qz;
+                        if (dd < d1) { d2 = d1; d1 = dd; }
+                        else if (dd < d2) d2 = dd;
+                    }
+                    const float r = rad[i];
+                    // Smooth union of the two nearest beams gives filleted nodes.
+                    d[i] = sminf(std::sqrt(d1) - r, std::sqrt(d2) - r, fillet * r);
+                }
                 break;
             }
         }

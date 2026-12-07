@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <sstream>
 #include <stdexcept>
@@ -32,8 +33,14 @@ double estimateTriangles(const ResolvedRecipe& rr, double partVolume, double par
             innerVol = std::max(0.0, partVolume - partArea * r.shell);
             area *= 2;  // inner face of the skin
         }
-        const double perVolume = tpmsAreaFactor(r.lattice) / r.cell;
-        area += innerVol * perVolume * (r.form == LatticeForm::Sheet ? 2.0 : 1.0);
+        if (rr.info.family == LatticeFamily::Strut) {
+            const double len = strutLengthPerCell(rr.beams, rr.zStretch) * r.cell;  // per cell
+            const double cellVol = double(r.cell) * r.cell * r.cell * rr.zStretch;
+            area += innerVol * len * kPi * r.wall / cellVol;
+        } else {
+            const double perVolume = tpmsAreaFactor(rr.info.tpms) / r.cell;
+            area += innerVol * perVolume * (r.form == LatticeForm::Sheet ? 2.0 : 1.0);
+        }
     }
     // Marching cubes emits roughly one triangle per 0.45 h^2 of surface.
     return area / (0.45 * h * h);
@@ -127,8 +134,36 @@ PipelineReport runPipeline(const TriMesh& part, const std::vector<uint32_t>& pai
     mp.domain = rep.partBounds.padded(2 * r.voxel);
     mp.chunkCells = opt.chunkCells;
     mp.threads = opt.threads;
+    // Overhang check on the fly: classify every output triangle by how it faces the plate.
+    const Vec3 up = rep.resolved.buildDir;
+    rep.overhangChecked = rep.resolved.overhangDeg > 0;
+    const float cosLimit = std::cos(rep.resolved.overhangDeg * kPi / 180.0f);
+    float plate = std::numeric_limits<float>::max();
+    for (const auto& v : part.verts) plate = std::min(plate, dot(v, up));
+    const float plateTol = 1.5f * r.voxel;
+    TriangleSink checkedSink = sink;
+    if (rep.overhangChecked) {
+        checkedSink = [&](const Triangle* tris, size_t n) {
+            for (size_t i = 0; i < n; ++i) {
+                const Triangle& t = tris[i];
+                const Vec3 c = cross(t.v[1] - t.v[0], t.v[2] - t.v[0]);
+                const float len = length(c);
+                if (len <= 0) continue;
+                const double area = 0.5 * len;
+                if (std::max({dot(t.v[0], up), dot(t.v[1], up), dot(t.v[2], up)}) <= plate + plateTol) {
+                    rep.plateArea += area;
+                    continue;
+                }
+                const float facing = dot(c, up) / len;  // -1 = facing straight down
+                if (facing < 0) rep.downFacingArea += area;
+                if (-facing > cosLimit) rep.overhangArea += area;
+            }
+            sink(tris, n);
+        };
+    }
+
     const auto t1 = std::chrono::steady_clock::now();
-    rep.mesh = meshField(prog, ctx, mp, sink,
+    rep.mesh = meshField(prog, ctx, mp, checkedSink,
                          [&](const Box3& box) { return partField.boxOutside(box); }, progress);
     rep.secondsMeshing = secondsSince(t1);
 
@@ -154,7 +189,13 @@ std::string reportToJson(const PipelineReport& r) {
     o << "{\n";
     o << "  \"process\": \"" << r.resolved.preset.id << "\",\n";
     o << "  \"mode\": \"" << designModeName(rc.mode) << "\",\n";
-    o << "  \"lattice\": \"" << tpmsName(rc.lattice) << "\",\n";
+    o << "  \"lattice\": \"" << r.resolved.info.id << "\",\n";
+    o << "  \"support_free\": " << (rc.supportFree ? "true" : "false") << ",\n";
+    o << "  \"z_stretch\": " << r.resolved.zStretch << ",\n";
+    o << "  \"build_dir\": [" << r.resolved.buildDir.x << ", " << r.resolved.buildDir.y << ", " << r.resolved.buildDir.z << "],\n";
+    o << "  \"overhang_limit_deg\": " << r.resolved.overhangDeg << ",\n";
+    o << "  \"overhang_area_mm2\": " << r.overhangArea << ",\n";
+    o << "  \"down_facing_area_mm2\": " << r.downFacingArea << ",\n";
     o << "  \"form\": \"" << (rc.form == LatticeForm::Sheet ? "sheet" : "network") << "\",\n";
     o << "  \"cell_mm\": " << rc.cell << ",\n";
     o << "  \"wall_mm\": " << rc.wall << ",\n";

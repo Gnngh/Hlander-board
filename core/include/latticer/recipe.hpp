@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "latticer/field.hpp"
+#include "latticer/lattices.hpp"
 
 namespace lat {
 
@@ -49,10 +49,10 @@ struct Recipe {
     DesignMode mode = DesignMode::ShellInfill;
     float shell = -1;  // mm; <0 = preset default
 
-    TpmsType lattice = TpmsType::Gyroid;
-    LatticeForm form = LatticeForm::Sheet;
+    LatticeType lattice = LatticeType::Gyroid;
+    LatticeForm form = LatticeForm::Sheet;  // TPMS only
     float cell = 5;            // mm
-    float wall = -1;           // mm (sheet); <0 = 1.25 x preset minimum
+    float wall = -1;           // mm: sheet wall (TPMS) or beam diameter (struts); <0 = auto
     float networkOffset = 0;   // mm (network): shifts the solid side; 0 = ~50% solid
     Vec3 rotationDeg{0, 0, 0}; // lattice rotation
     Vec3 offset{0, 0, 0};      // lattice origin shift (mm)
@@ -64,6 +64,12 @@ struct Recipe {
     bool alignToPaint = false; // orient the lattice to the painted surface
     float solidPad = 0;        // keep material solid within this distance of the paint (mm)
 
+    // Print orientation. The lattice's vertical axis follows the build direction.
+    Vec3 buildDir{0, 0, 1};    // "up" on the printer (away from the build plate)
+    float overhangDeg = -1;    // overhang limit from the plate; <0 = preset (0 = not checked)
+    bool supportFree = false;  // transform the lattice so it prints without supports
+    float supportFreeMarginDeg = 5;  // safety margin added to the limit for beams
+
     float voxel = 0;           // output grid spacing (mm); 0 = auto
     float partVoxel = 0;       // part distance-field spacing (mm); 0 = auto
 };
@@ -72,8 +78,17 @@ struct Recipe {
 struct ResolvedRecipe {
     Recipe r;
     ProcessPreset preset;
-    float minFeature = 0;  // thinnest designed wall (mm)
+    LatticeInfo info;
+    float minFeature = 0;   // thinnest designed wall (mm)
+    float maxFeature = 0;   // thickest designed wall/beam (mm)
     bool usesPaint = false;
+    Vec3 buildDir{0, 0, 1}; // normalised
+    float overhangDeg = 0;  // resolved limit (0 = not checked)
+    // Strut lattices: beams actually used (after the support-free transform) and Z stretch.
+    std::vector<Segment> beams;
+    float zStretch = 1;
+    float minBeamAngleDeg = 90;
+    int removedBeams = 0;
 };
 
 ResolvedRecipe resolveRecipe(const Recipe& recipe);
@@ -86,5 +101,7 @@ Program buildProgram(const ResolvedRecipe& rr, const Box3& partBounds, const Fra
 
 // Surface area per unit cell volume factor for sheet TPMS (area per volume = k / cell).
 float tpmsAreaFactor(TpmsType t);
+// Rough relative density (solid fraction) of the lattice alone.
+double latticeRelativeDensity(const ResolvedRecipe& rr);
 
 }  // namespace lat

@@ -3,6 +3,7 @@ add_library(latticer_core STATIC
   src/bvh.cpp
   src/distance_field.cpp
   src/field.cpp
+  src/lattices.cpp
   src/mesh.cpp
   src/mesher.cpp
   src/paint.cpp

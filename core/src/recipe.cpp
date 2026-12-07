@@ -58,22 +58,52 @@ ResolvedRecipe resolveRecipe(const Recipe& in) {
     ResolvedRecipe rr;
     rr.r = in;
     rr.preset = processPreset(in.process);
+    rr.info = latticeInfo(in.lattice);
     Recipe& r = rr.r;
+    const bool strut = rr.info.family == LatticeFamily::Strut;
+    if (!(r.cell > 0)) throw std::invalid_argument("cell size must be positive");
+    if (length(r.buildDir) < 1e-6f) throw std::invalid_argument("build direction must be non-zero");
+    rr.buildDir = normalize(r.buildDir);
+    rr.overhangDeg = r.overhangDeg >= 0 ? r.overhangDeg : rr.preset.overhangDeg;
+    if (r.supportFree && rr.overhangDeg <= 0) rr.overhangDeg = 45.0f;
+
     if (r.shell < 0) r.shell = rr.preset.shell;
-    if (r.wall < 0) r.wall = rr.preset.minWall * 1.25f;
+    if (r.wall < 0) r.wall = strut ? rr.preset.minStrut * 1.3f : rr.preset.minWall * 1.25f;
     if (r.ramp.source != WallRamp::Source::None) {
         if (r.ramp.nearWall <= 0) r.ramp.nearWall = r.wall;
         if (r.ramp.farWall <= 0) r.ramp.farWall = r.wall;
     }
     if (r.blend < 0) r.blend = r.mode == DesignMode::ShellInfill ? std::min(r.shell, r.cell * 0.15f) : 0.0f;
-    if (!(r.cell > 0)) throw std::invalid_argument("cell size must be positive");
 
+    if (strut && r.mode != DesignMode::Solid) {
+        rr.beams = strutCell(r.lattice);
+        if (r.supportFree) {
+            SupportFreeResult sf = makeSupportFree(rr.beams, rr.overhangDeg + r.supportFreeMarginDeg);
+            if (!sf.eligible)
+                throw std::invalid_argument(std::string(rr.info.name) + " cannot be made support-free: " +
+                                            sf.reason + " (run 'latticer lattices' for eligible ones)");
+            rr.beams = sf.segments;
+            rr.zStretch = sf.zStretch;
+            rr.removedBeams = sf.removed;
+        }
+        rr.minBeamAngleDeg = minStrutAngleDeg(rr.beams, rr.zStretch);
+    } else if (r.supportFree && r.mode != DesignMode::Solid) {
+        throw std::invalid_argument(
+            "TPMS surfaces always contain small down-facing patches, so they cannot be made strictly "
+            "support-free; pick a strut lattice marked support-free in 'latticer lattices'");
+    }
+
+    const bool graded = r.ramp.source != WallRamp::Source::None;
     float minFeature = r.mode == DesignMode::Solid ? 1.0f : r.wall;
-    if (r.form == LatticeForm::Network) minFeature = r.cell * 0.25f;
-    if (r.ramp.source != WallRamp::Source::None && r.form == LatticeForm::Sheet)
+    float maxFeature = r.wall;
+    if (!strut && r.form == LatticeForm::Network) minFeature = maxFeature = r.cell * 0.25f;
+    if (graded && (strut || r.form == LatticeForm::Sheet)) {
         minFeature = std::min(r.ramp.nearWall, r.ramp.farWall);
+        maxFeature = std::max(r.ramp.nearWall, r.ramp.farWall);
+    }
     if (r.mode == DesignMode::ShellInfill) minFeature = std::min(minFeature, r.shell);
     rr.minFeature = minFeature;
+    rr.maxFeature = maxFeature;
 
     if (r.voxel <= 0) r.voxel = clampf(minFeature / 4.0f, 0.02f, 0.25f);
     if (r.partVoxel <= 0) {
@@ -85,12 +115,37 @@ ResolvedRecipe resolveRecipe(const Recipe& in) {
     return rr;
 }
 
+double latticeRelativeDensity(const ResolvedRecipe& rr) {
+    const Recipe& r = rr.r;
+    if (rr.info.family == LatticeFamily::Strut) {
+        const double d = r.wall;
+        return strutLengthPerCell(rr.beams, rr.zStretch) * r.cell * kPi * d * d / 4.0 /
+               (double(r.cell) * r.cell * r.cell * rr.zStretch);
+    }
+    if (r.form == LatticeForm::Network) return 0.5;
+    return r.wall * tpmsAreaFactor(rr.info.tpms) / r.cell;
+}
+
 std::vector<std::string> validateRecipe(const ResolvedRecipe& rr, const Box3& bounds) {
     std::vector<std::string> w;
     const Recipe& r = rr.r;
     const ProcessPreset& p = rr.preset;
     if (r.mode == DesignMode::Solid) return w;
-    if (r.form == LatticeForm::Sheet) {
+    const bool strut = rr.info.family == LatticeFamily::Strut;
+    if (strut) {
+        const float dmin = r.ramp.source != WallRamp::Source::None ? std::min(r.ramp.nearWall, r.ramp.farWall) : r.wall;
+        if (dmin < p.minStrut)
+            w.push_back(fmt("beam diameter %.2f mm is below the %.2f mm minimum for this process", dmin, p.minStrut));
+        if (rr.maxFeature > r.cell * 0.35f)
+            w.push_back(fmt("beams %.2f mm are thick for a %.1f mm cell; openings may close up", rr.maxFeature, r.cell));
+        if (rr.overhangDeg > 0 && !r.supportFree && rr.minBeamAngleDeg < rr.overhangDeg)
+            w.push_back(fmt("some beams are only %.0f deg above horizontal (limit %.0f deg): use support-free mode",
+                            rr.minBeamAngleDeg, rr.overhangDeg));
+    }
+    if (r.supportFree && r.mode == DesignMode::ShellInfill)
+        w.push_back("support-free: the underside of the skin's ceiling must bridge between beam tops; "
+                    "check the overhang report (ceiling cones are planned)");
+    if (!strut && r.form == LatticeForm::Sheet) {
         if (r.wall < p.minWall)
             w.push_back(fmt("wall %.2f mm is below the %.2f mm minimum for this process", r.wall, p.minWall));
         if (r.ramp.source != WallRamp::Source::None &&
@@ -122,11 +177,23 @@ Program buildProgram(const ResolvedRecipe& rr, const Box3& bounds, const Frame* 
     const Arg part = b.partDist(P);
     if (r.mode == DesignMode::Solid) return b.finish(part);
 
-    // Lattice coordinate frame.
+    // Lattice coordinate frame. Its Z axis is the build direction, so "vertical" in the
+    // lattice is vertical on the printer. Support-free lattices may only spin about Z.
+    const bool zUp = rr.buildDir.z > 0.99999f;
+    auto upright = [&](const Vec3& origin) {
+        Frame f = zUp ? Frame{} : Frame::fromNormal(origin, rr.buildDir);
+        f.origin = origin;
+        return f;
+    };
     Frame frame;
-    if (r.alignToPaint && paintFrame) frame = *paintFrame;
-    else frame.origin = bounds.center();
-    frame = Frame::compose(Frame::fromEulerDeg(r.rotationDeg), frame);
+    if (r.supportFree) {
+        const Vec3 origin = (r.alignToPaint && paintFrame) ? paintFrame->origin : bounds.center();
+        frame = Frame::compose(Frame::fromEulerDeg({0, 0, r.rotationDeg.z}), upright(origin));
+    } else if (r.alignToPaint && paintFrame) {
+        frame = Frame::compose(Frame::fromEulerDeg(r.rotationDeg), *paintFrame);
+    } else {
+        frame = Frame::compose(Frame::fromEulerDeg(r.rotationDeg), upright(bounds.center()));
+    }
     frame.origin += r.offset;
     const auto L = b.transform(P, frame);
 
@@ -139,10 +206,22 @@ Program buildProgram(const ResolvedRecipe& rr, const Box3& bounds, const Frame* 
         wall = b.lerp(FieldBuilder::k(r.ramp.nearWall), FieldBuilder::k(r.ramp.farWall), t);
     }
 
-    const Arg g = b.tpms(r.lattice, L, FieldBuilder::k(r.cell));
-    const Arg lattice = r.form == LatticeForm::Sheet
-                            ? b.sub(b.abs(g), b.mul(wall, FieldBuilder::k(0.5f)))
-                            : b.sub(g, FieldBuilder::k(r.networkOffset));
+    Arg lattice;
+    if (rr.info.family == LatticeFamily::Strut) {
+        // Include every periodic image that can reach into a cell (beam radius + fillet).
+        const float reach = 0.5f * rr.maxFeature * 1.3f / r.cell + 0.02f;
+        std::vector<Vec3> pts;
+        for (const auto& sgm : periodicImages(rr.beams, std::min(0.5f, reach))) {
+            pts.push_back(sgm.a);
+            pts.push_back(sgm.b);
+        }
+        lattice = b.struts(L, pts, rr.zStretch, 0.6f, FieldBuilder::k(r.cell),
+                           b.mul(wall, FieldBuilder::k(0.5f)));
+    } else {
+        const Arg g = b.tpms(rr.info.tpms, L, FieldBuilder::k(r.cell));
+        lattice = r.form == LatticeForm::Sheet ? b.sub(b.abs(g), b.mul(wall, FieldBuilder::k(0.5f)))
+                                               : b.sub(g, FieldBuilder::k(r.networkOffset));
+    }
 
     Arg body;
     if (r.mode == DesignMode::ShellInfill) {

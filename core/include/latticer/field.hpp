@@ -30,6 +30,8 @@ enum class Op : uint8_t {
     PartDist,    // dst = part distance field at (a..a+2)
     PaintDist,   // dst = painted-region distance field #ival at (a..a+2)
     Tpms,        // dst = TPMS distance estimate at (a..a+2), cell size b; type = ival
+    Struts,      // dst = periodic beam lattice at (a..a+2), cell size b, beam radius c;
+                 //       beams/stretch/fillet in params[ival..]
 };
 
 enum class TpmsType : uint8_t { Gyroid, Diamond, SchwarzP, Neovius };
@@ -97,6 +99,11 @@ public:
     Arg partDist(const P3& p);
     Arg paintDist(const P3& p, int index);
     Arg tpms(TpmsType type, const P3& p, Arg cellSize);
+    // Periodic strut lattice. `beams` holds endpoint pairs in unit-cell coordinates (all
+    // periodic images needed for one cell); the cell is stretched by `zStretch` along Z.
+    // `fillet` is the node fillet radius as a fraction of the beam radius.
+    Arg struts(const P3& p, const std::vector<Vec3>& beams, float zStretch, float fillet,
+               Arg cellSize, Arg radius);
 
     Program finish(Arg out);
 

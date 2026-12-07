@@ -50,7 +50,7 @@ and lattices never break the mesh.
 
 ```
 1. Import       STL / STEP via Android file picker (or "Open with…")
-2. Orient       set build direction (Z-up on plate); drag/rotate gizmo
+2. Orient       build-direction arrow (which way is up on the printer) — set BEFORE generating
 3. Region       Whole part | Shell + infill | Keep selected faces solid | Exposed lattice (no skin)
 4. Lattice      visual gallery with live thumbnails
 5. Tune         cell size · wall/strut thickness · shell thickness · grading · blend radius
@@ -58,6 +58,18 @@ and lattices never break the mesh.
 7. Export       binary STL → save / share sheet
 ```
 
+- **Build-direction arrow (gizmo):** a 3D arrow on the part shows "up" on the
+  printer, with the build plate drawn under the part.
+  - **Setting it:** drag the arrow with the S Pen (snaps to axes and to face
+    normals), or long-press a face and pick *"this face on the plate"*.
+  - **Live overhang overlay:** surfaces facing down flatter than the limit
+    turn red, on the part and on the lattice preview, before anything is
+    generated.
+  - **Gallery reacts to it:** lattices that are support-free in the current
+    direction get a ✔ badge and show their required stretch. A
+    *"support-free only"* filter hides the rest.
+  - **Optional *Auto-orient*:** suggests the direction with the least
+    overhang area.
 - **Process preset** (316L or PA12) is chosen once per project. It sets
   minimum thickness, cell size and escape-hole defaults, and which checks are
   active.
@@ -172,23 +184,55 @@ usable with every modifier (toning, painting, transforms, overhang guard).
 
 ### Overhang-safe mode (supportless 316L)
 
+**Status:** the support-free transform, computed eligibility, build-direction-aware
+lattices and the overhang measurement are done (see below). Two gaps remain,
+both found by measuring real output:
+- **Ceilings:** in skin + infill mode, the skin's inner ceiling is flat and
+  only touches beam tops (≈ the whole top face area is overhang).
+- **Mid-air starts:** in exposed-lattice mode, beams cut by the part
+  boundary can leave dangling stubs whose lowest point has nothing below. The
+  angle check doesn't catch these, since they're local minima, not shallow
+  surfaces.
+
+Both are solved by the same **layer-sweep support analysis**: walking up
+the build direction, a solid voxel is "supported" only if supported material
+lies within the 45° cone below it. It reports unsupported regions exactly
+(overhangs *and* islands). The **overhang guard** then fixes them: small 45°
+cones under ceilings, and stubs either trimmed or joined to the boundary
+("closing open beams").
+
+Measured on an 18–24 mm cube (BCC, 6 mm cell, 0.8 mm beams):
+- normal BCC (35° beams): 831 mm² overhang, 15% of the surface
+- support-free BCC (stretched 1.69×, 50° beams): 36 mm², 0.9%, only tiny
+  specks where beams meet under nodes
+- support-free octet printed on its side (+X): 1.5% in its own direction,
+  11× more if printed upright instead
+
 A setting with a build direction and an angle limit (default **45°**). Any
 surface facing downward at less than the limit from the plate is unprintable
 without supports.
 
-1. **Self-supporting lattice families.** Strut lattices where every strut is
-   at least the limit from horizontal: vertical struts plus diagonals,
-   horizontals removed. The cell is auto-stretched in Z so diagonals meet the
-   angle; BCC diagonals are only 35° unless the cell is stretched √2× in Z.
-   Voronoi gets an angle-constrained mode that removes or redirects edges
-   flatter than the limit.
+1. ✅ **Self-supporting lattice families.** A generic transform applies to
+   any strut lattice:
+   - Horizontal beams are removed.
+   - The cell is stretched along the build direction until every beam is
+     ≥ limit + 5° margin.
+   - The result is kept only if it is still one connected 3D network.
+
+   So eligibility is *computed*, not hand-labelled. At 45° the eligible ones
+   are BCC, BCC-Z, diamond-strut and rhombic (1.69× stretch), and FCC, FCC-Z,
+   octet and octahedron (1.19×). Not eligible: cubic (only pillars left),
+   Kelvin, and all TPMS. Every new strut lattice added to the library is
+   checked automatically, and Voronoi will get the same angle filter.
 2. **Overhang guard on any lattice.** A top-down layer sweep adds small 45°
    cones under any remaining down-facing area. This matters for TPMS: every
    TPMS surface mathematically has some points facing straight down. They are
    tiny and usually print, but the guard *guarantees* the limit. It is a
    z-ordered slab pass, so it fits the chunked mesher.
-3. **Verification.** An overhang map colours any remaining violations, and
-   export warns if any exist. The outer skin's own overhangs depend on part
+3. **Verification.** ✅ Every export measures overhang area against the build
+   direction (excluding plate contact), and the preview renderer paints
+   violations red. Next: the layer-sweep support analysis above, and the same
+   red overlay in the app's viewport. The outer skin's own overhangs depend on part
    orientation, which the user sets with the build-direction gizmo.
 
 ## 5a. Reference looks → techniques
@@ -354,7 +398,10 @@ PLAN.md
 - Voronoi foam (struts and cells) with **toned seed density**.
 - **Cell-size toning** for TPMS and struts (phase-correct).
 - More TPMS (library A), conformal cylindrical and spherical mapping (E).
-- **Overhang-safe mode:** self-supporting families, overhang guard, overhang map.
+- **Overhang-safe mode:** ✅ build direction, support-free transform and
+  computed eligibility, 10 strut lattices, overhang measurement. Next:
+  layer-sweep support analysis, ceiling cones / overhang guard, dangling-stub
+  closing.
 - Mesh simplification (meshoptimizer) on export: thin-walled lattices produce
   very large STLs (a 60 mm bracket ≈ 900 MB raw).
 

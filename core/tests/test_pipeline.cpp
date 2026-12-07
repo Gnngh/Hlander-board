@@ -59,7 +59,7 @@ TEST_CASE("pipeline: shell + gyroid infill on a cube") {
 }
 
 TEST_CASE("pipeline: exposed lattice volume matches TPMS relative density") {
-    for (TpmsType t : {TpmsType::Gyroid, TpmsType::Diamond, TpmsType::SchwarzP, TpmsType::Neovius}) {
+    for (LatticeType t : {LatticeType::Gyroid, LatticeType::Diamond, LatticeType::SchwarzP, LatticeType::Neovius}) {
         Recipe r;
         r.mode = DesignMode::LatticeOnly;
         r.process = Process::PA12;
@@ -71,7 +71,7 @@ TEST_CASE("pipeline: exposed lattice volume matches TPMS relative density") {
         CHECK(res.check.watertight());
         // Thin-sheet approximation: volume ~ wall x mid-surface area (curvature makes real
         // sheets a few % lighter, more so for thick walls).
-        const double expected = 8000 * 0.5 * tpmsAreaFactor(t) / 5;
+        const double expected = 8000 * 0.5 * tpmsAreaFactor(latticeInfo(t).tpms) / 5;
         CHECK_NEAR(res.rep.mesh.volume, expected * 0.95, expected * 0.08);
     }
 }

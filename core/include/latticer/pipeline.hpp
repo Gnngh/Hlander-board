@@ -30,6 +30,13 @@ struct PipelineReport {
     double weightSaved = 0;     // fraction 0..1
     double estimatedTriangles = 0;
 
+    // Overhang check of the generated surface against the build direction (if a limit is set).
+    // Areas in mm^2. Surfaces resting on the build plate are not counted.
+    bool overhangChecked = false;
+    double downFacingArea = 0;  // all surfaces facing downward
+    double overhangArea = 0;    // downward surfaces flatter than the limit
+    double plateArea = 0;       // surfaces on the build plate
+
     // Internals / performance.
     size_t fieldMemoryBytes = 0;
     double secondsFields = 0;
