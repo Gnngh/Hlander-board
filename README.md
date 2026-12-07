@@ -1,0 +1,38 @@
+# Latticer (working name)
+
+A simple-but-powerful lattice designer for **SLS (PA12)** and **metal LPBF (316L)**,
+headed for Android tablets with S Pen. See [PLAN.md](PLAN.md) for the full plan.
+
+**Status:** M1 done: the core engine + command-line tool (Linux). The Android app comes in M3.
+
+## Build and test
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/core/tests/latticer_tests
+```
+
+## Try it
+
+```sh
+B=./build/cli/latticer
+$B gen bracket 60 -o bracket.stl
+
+# 316L bracket: 1 mm skin, gyroid infill. The front face is "painted"
+# (tap-fill at a point), kept solid 1.5 mm deep, and the walls tone from
+# 1.0 mm at that face down to 0.45 mm over 15 mm.
+$B run bracket.stl -o bracket_lattice.stl --preset 316L --cell 5 --wall 0.45 \
+   --paint seed:30,0,18 --solid-pad 1.5 --grade paint:1.0:0.45:15
+
+$B info bracket_lattice.stl          # watertight check, volume, size
+python3 tools/render_stl.py bracket_lattice.stl preview.png --clip "z>18"   # section preview
+```
+
+Run `latticer help` for all options: lattice types (`gyroid`, `diamond`, `schwarzp`,
+`neovius`; `:sheet` or `:network`), modes (`shell`, `lattice`, `solid`), toning, painting
+rules, resolution, JSON report.
+
+| Section of a toned gyroid bracket | Ball toned from a painted half |
+|---|---|
+| ![](docs/renders/bracket_section.png) | ![](docs/renders/ball_toned.png) |

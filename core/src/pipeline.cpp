@@ -1,0 +1,184 @@
+#include "latticer/pipeline.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <sstream>
+#include <stdexcept>
+
+namespace lat {
+
+namespace {
+
+double secondsSince(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+std::string fmt(const char* f, double a) {
+    char buf[256];
+    std::snprintf(buf, sizeof buf, f, a);
+    return buf;
+}
+
+}  // namespace
+
+double estimateTriangles(const ResolvedRecipe& rr, double partVolume, double partArea) {
+    const Recipe& r = rr.r;
+    const double h = r.voxel;
+    double area = partArea;  // outer skin
+    if (r.mode != DesignMode::Solid) {
+        double innerVol = partVolume;
+        if (r.mode == DesignMode::ShellInfill) {
+            innerVol = std::max(0.0, partVolume - partArea * r.shell);
+            area *= 2;  // inner face of the skin
+        }
+        const double perVolume = tpmsAreaFactor(r.lattice) / r.cell;
+        area += innerVol * perVolume * (r.form == LatticeForm::Sheet ? 2.0 : 1.0);
+    }
+    // Marching cubes emits roughly one triangle per 0.45 h^2 of surface.
+    return area / (0.45 * h * h);
+}
+
+PipelineReport runPipeline(const TriMesh& part, const std::vector<uint32_t>& painted,
+                           const Recipe& recipe, const TriangleSink& sink,
+                           const PipelineOptions& opt, const ProgressFn& progress) {
+    PipelineReport rep;
+    if (part.triCount() == 0) throw std::invalid_argument("input part has no triangles");
+    rep.resolved = resolveRecipe(recipe);
+    const Recipe& r = rep.resolved.r;
+    rep.partBounds = part.bounds();
+    rep.partVolume = part.volume();
+    rep.partArea = part.area();
+    rep.partCheck = checkMesh(part);
+    rep.paintedTriangles = painted.size();
+    rep.warnings = validateRecipe(rep.resolved, rep.partBounds);
+    if (rep.partVolume < 0) {
+        rep.warnings.push_back("input mesh is inside-out (negative volume); results may be inverted");
+        rep.partVolume = -rep.partVolume;
+    }
+    if (!rep.partCheck.watertight())
+        rep.warnings.push_back("input mesh is not watertight; inside/outside uses the generalized "
+                               "winding number, check the result");
+    if (rep.resolved.usesPaint && painted.empty())
+        throw std::invalid_argument("recipe uses a painted region but nothing is painted");
+
+    rep.estimatedTriangles = estimateTriangles(rep.resolved, rep.partVolume, rep.partArea);
+    if (rep.estimatedTriangles > 50e6)
+        rep.warnings.push_back(fmt("large output: ~%.0f million triangles", rep.estimatedTriangles / 1e6) +
+                               fmt(" (~%.1f GB STL); consider a larger cell or coarser --res",
+                                   rep.estimatedTriangles * 50 / 1e9));
+
+    const auto t0 = std::chrono::steady_clock::now();
+    Bvh bvh;
+    bvh.build(part);
+
+    // Part distance field: the band must cover the skin, the blend and a little margin.
+    const bool skinRamp = r.ramp.source == WallRamp::Source::Skin;
+    const float diag = rep.partBounds.diagonal();
+    DistanceFieldParams pp;
+    pp.voxel = r.partVoxel;
+    pp.band = (r.mode == DesignMode::ShellInfill ? r.shell : 0.0f) + r.blend + 3 * r.partVoxel;
+    pp.isSigned = true;
+    pp.coarseVoxel = skinRamp ? std::max(diag / 128.0f, r.partVoxel * 4) : 0.0f;
+    pp.domain = rep.partBounds.padded(pp.band + r.partVoxel);
+    pp.threads = opt.threads;
+
+    DistanceField paintField;
+    Bvh paintBvh;
+    Frame paintFrame;
+    const bool usePaint = rep.resolved.usesPaint && !painted.empty();
+    if (!painted.empty()) rep.paint = paintInfo(part, painted);
+
+    if (opt.dryRun) {
+        rep.program = buildProgram(rep.resolved, rep.partBounds, usePaint ? &paintFrame : nullptr).disassemble();
+        return rep;
+    }
+
+    DistanceField partField;
+    partField.build(bvh, pp, progress ? [&](const std::string& s, double f) { progress("part " + s, f); }
+                                      : ProgressFn{});
+
+    if (usePaint) {
+        paintBvh.build(part, &painted);
+        DistanceFieldParams qp;
+        qp.voxel = r.partVoxel;
+        qp.band = r.solidPad + r.blend + 3 * r.partVoxel;
+        qp.isSigned = false;
+        const bool paintRamp = r.ramp.source == WallRamp::Source::Paint;
+        qp.coarseVoxel = paintRamp ? std::max(diag / 128.0f, r.partVoxel * 4) : 0.0f;
+        qp.domain = pp.domain;
+        qp.threads = opt.threads;
+        paintField.build(paintBvh, qp, progress ? [&](const std::string& s, double f) { progress("paint " + s, f); }
+                                                : ProgressFn{});
+        // Lattice frame: Z along the painted surface's average normal, origin on the surface.
+        paintFrame = Frame::fromNormal(rep.paint.centroid, rep.paint.normal);
+    }
+    rep.fieldMemoryBytes = partField.memoryBytes() + paintField.memoryBytes();
+    rep.secondsFields = secondsSince(t0);
+
+    const Program prog = buildProgram(rep.resolved, rep.partBounds, usePaint ? &paintFrame : nullptr);
+    rep.program = prog.disassemble();
+    FieldContext ctx;
+    ctx.part = &partField;
+    if (usePaint) ctx.paint.push_back(&paintField);
+
+    MeshParams mp;
+    mp.voxel = r.voxel;
+    mp.domain = rep.partBounds.padded(2 * r.voxel);
+    mp.chunkCells = opt.chunkCells;
+    mp.threads = opt.threads;
+    const auto t1 = std::chrono::steady_clock::now();
+    rep.mesh = meshField(prog, ctx, mp, sink,
+                         [&](const Box3& box) { return partField.boxOutside(box); }, progress);
+    rep.secondsMeshing = secondsSince(t1);
+
+    const double density = rep.resolved.preset.density / 1000.0;  // g/mm^3
+    rep.partMass = rep.partVolume * density;
+    rep.outputMass = rep.mesh.volume * density;
+    rep.weightSaved = rep.partVolume > 0 ? 1.0 - rep.mesh.volume / rep.partVolume : 0.0;
+    return rep;
+}
+
+std::string reportToJson(const PipelineReport& r) {
+    std::ostringstream o;
+    auto esc = [](const std::string& s) {
+        std::string out;
+        for (char c : s) {
+            if (c == '"' || c == '\\') out += '\\';
+            if (c == '\n') { out += "\\n"; continue; }
+            out += c;
+        }
+        return out;
+    };
+    const Recipe& rc = r.resolved.r;
+    o << "{\n";
+    o << "  \"process\": \"" << r.resolved.preset.id << "\",\n";
+    o << "  \"mode\": \"" << designModeName(rc.mode) << "\",\n";
+    o << "  \"lattice\": \"" << tpmsName(rc.lattice) << "\",\n";
+    o << "  \"form\": \"" << (rc.form == LatticeForm::Sheet ? "sheet" : "network") << "\",\n";
+    o << "  \"cell_mm\": " << rc.cell << ",\n";
+    o << "  \"wall_mm\": " << rc.wall << ",\n";
+    o << "  \"shell_mm\": " << rc.shell << ",\n";
+    o << "  \"blend_mm\": " << rc.blend << ",\n";
+    o << "  \"voxel_mm\": " << rc.voxel << ",\n";
+    o << "  \"part_voxel_mm\": " << rc.partVoxel << ",\n";
+    o << "  \"part_volume_mm3\": " << r.partVolume << ",\n";
+    o << "  \"part_mass_g\": " << r.partMass << ",\n";
+    o << "  \"output_volume_mm3\": " << r.mesh.volume << ",\n";
+    o << "  \"output_mass_g\": " << r.outputMass << ",\n";
+    o << "  \"weight_saved\": " << r.weightSaved << ",\n";
+    o << "  \"triangles\": " << r.mesh.triangles << ",\n";
+    o << "  \"estimated_triangles\": " << uint64_t(r.estimatedTriangles) << ",\n";
+    o << "  \"painted_triangles\": " << r.paintedTriangles << ",\n";
+    o << "  \"painted_area_mm2\": " << r.paint.area << ",\n";
+    o << "  \"seconds_fields\": " << r.secondsFields << ",\n";
+    o << "  \"seconds_meshing\": " << r.secondsMeshing << ",\n";
+    o << "  \"field_memory_mb\": " << r.fieldMemoryBytes / 1048576.0 << ",\n";
+    o << "  \"warnings\": [";
+    for (size_t i = 0; i < r.warnings.size(); ++i)
+        o << (i ? ", " : "") << "\"" << esc(r.warnings[i]) << "\"";
+    o << "]\n}\n";
+    return o.str();
+}
+
+}  // namespace lat

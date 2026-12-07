@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Unit tests
+        run: ./build/core/tests/latticer_tests
+      - name: CLI smoke test
+        run: |
+          ./build/cli/latticer gen bracket 40 -o bracket.stl
+          ./build/cli/latticer run bracket.stl -o out.stl --cell 5 --res 0.2 \
+            --paint seed:20,0,12 --solid-pad 1.5 --grade paint:1.0:0.5:10 --json report.json
+          ./build/cli/latticer info out.stl | tee info.txt
+          grep -q "watertight     yes" info.txt

@@ -1,7 +1,7 @@
 # Lattice Designer for Android — Project Plan
 
 > Working name: **Latticer** (placeholder, rename anytime)
-> Status: planning — no code yet
+> Status: M1 (core engine + CLI) done; M2 (lattice library + toning) next
 
 ## 1. Vision
 
@@ -19,7 +19,7 @@ and lattices never break the mesh.
 - Printability checks that matter for powder-bed processes: trapped powder,
   thin features and overhangs (metal).
 - Handle parts from **10 mm** up to **300 × 300 × 200 mm**.
-- Output STL / 3MF for the user's own slicer.
+- Output **binary STL** for the user's own slicer (streamed to disk, any size).
 
 ### Non-goals (for now)
 - FEA, load cases, stress-driven grading, topology optimization.
@@ -34,6 +34,9 @@ and lattices never break the mesh.
 |---|---|---|---|
 | Primary | Snapdragon 8 Elite | Adreno 830 | Vulkan 1.3 |
 | Baseline | Snapdragon 8 Gen 2 | Adreno 740 | Vulkan 1.3 |
+
+- **Form factor:** tablet first (large adaptive layout), phone supported
+  (compact layout). The **S Pen is always available** and is a primary input.
 
 - **ABI:** `arm64-v8a` only.
 - **minSdk:** 33 (Android 13).
@@ -52,7 +55,7 @@ and lattices never break the mesh.
 4. Lattice      visual gallery with live thumbnails
 5. Tune         cell size · wall/strut thickness · shell thickness · grading · blend radius
 6. Check        weight saved %, mass (316L / PA12), min feature, trapped powder, overhangs
-7. Export       STL or 3MF → save / share sheet
+7. Export       binary STL → save / share sheet
 ```
 
 - **Process preset** (316L or PA12) is chosen once per project. It sets
@@ -60,11 +63,46 @@ and lattices never break the mesh.
   active.
 - **Live preview:** the GPU raymarches the implicit model directly, so sliders
   update in real time. A mesh is only generated on export.
-- **Touch UX:** one-finger orbit, two-finger pan/zoom, double-tap to focus.
-  Large sliders that also accept typed values. Undo/redo.
+- **Adaptive layout (Compose window size classes):**
+  - *Tablet (expanded):* viewport centre, recipe panel docked on the right,
+    stats and warnings strip at the bottom, paint tools in a floating palette.
+  - *Phone (compact):* full-screen viewport, recipe in a bottom sheet,
+    paint tools in a toolbar.
+- **Touch UX:** finger = view (one-finger orbit, two-finger pan/zoom,
+  double-tap to focus). Large sliders that also accept typed values. Undo/redo.
+- **S Pen = paint** (see §3a). Pen and finger are told apart by tool type, so
+  painting never moves the camera and palm rejection is automatic.
 - **Projects** are saved as a small file: the recipe as JSON plus a reference
   to the source part, so a design can be re-edited later.
 - **Advanced mode (later):** the same recipe shown as an editable node graph.
+
+## 3a. S Pen surface painting
+
+The user paints directly on the part with the S Pen to mark **surface regions**.
+A painted region becomes a *source* that lattices can react to.
+
+**Tools**
+- **Brush:** paints triangles under the pen. Pressure sets brush radius;
+  hovering shows a preview circle.
+- **Eraser:** the pen's side button, or the eraser end on pens that have one.
+- **Tap-fill:** tap a face to select the whole smooth face, growing across
+  edges below an angle threshold. Ideal for STL faces from CAD.
+- **Multiple named layers** (e.g. "Mount face", "Logo area"), each with a
+  colour, so different regions can drive different effects.
+
+**What a painted region can drive**
+
+| Effect | Meaning |
+|---|---|
+| **Toning (density grading)** | Wall/strut thickness **and cell size** ramp with distance from the painted surface: dense and fine at the painted area, fading to open and light elsewhere. Example: paint the soles of a shoe and the Voronoi foam gets smaller, thicker cells there; paint half a ball and the lattice tones from dense to open across it |
+| **Align pattern** | The lattice is oriented and phased to the painted surface: one axis follows its average normal and a cell boundary sits flush on it |
+| **Solid pad** | Material within *N* mm of the painted surface stays solid (bolt faces, sealing faces, logo areas) |
+| **Conformal radiate** *(later)* | Lattice layers follow the curved painted surface like onion skins (M6) |
+
+In the core a painted region is just a set of triangle IDs. The engine turns
+it into a distance field: a fine band near the surface plus a coarse grid for
+long-range grading. The command-line tool emulates painting with selection
+rules (normal cone, sphere, box, tap-fill from a seed point).
 
 ## 4. Process presets
 
@@ -83,30 +121,75 @@ All values can be edited and saved as custom presets.
 
 ## 5. Lattice and feature catalogue
 
-**Priority 1 (MVP)**: sheet TPMS lattices. They are self-supporting enough
-for metal, their channels are open so powder can escape, and they look great.
-- Gyroid, Schwarz-Diamond, Schwarz-Primitive (P), Neovius, Lidinoid, Split-P
-- Both forms: **sheet** (thin wall) and **network/skeletal** (solid on one side)
+Goal: a **large** library, every entry available as a gallery thumbnail and
+usable with every modifier (toning, painting, transforms, overhang guard).
 
-**Priority 2**: strut lattices that are safe to print in metal.
-- BCC, vertex-centred octahedron, rotated cubic, Kelvin, "Diamond-strut"
-- Horizontal struts are flagged in 316L mode. The "Auto-orient" option rotates
-  the cell so no strut is flatter than the overhang limit.
+**A. TPMS (sheet and network forms)**
+- ✅ Gyroid, Schwarz-Diamond, Schwarz-Primitive (P), Neovius *(M1)*
+- Lidinoid, Split-P, IWP (Schoen I-WP), FRD, Fischer-Koch S, double gyroid,
+  Schwarz-D "skeletal", plus user-defined periodic formulas (Advanced)
 
-**Priority 3**: decorative and organic options.
-- Voronoi foam (seeded, with adjustable randomness)
-- Surface "window" patterns: the shell is perforated by a lattice
-- Hex/honeycomb extrusions along an axis
+**B. Strut (beam) lattices**
+- Cubic, BCC, BCCz, FCC, FCCz, octet truss, Kelvin (truncated octahedron),
+  diamond, rhombic dodecahedron, X-cross, pyramid/octahedron, re-entrant
+  (auxetic), hexagonal prism, triangular prism
+- Strut options: constant, tapered, or toned diameter; smooth node fillets
 
-**Modifiers (apply to any lattice)**
-- **Grading:** thickness or cell size varies by distance from the skin, along
-  an axis, or radially around a point. Shown as a simple ramp editor.
-- **Smooth blend:** filleted junction between the shell and the lattice.
-- **Keep-solid regions:** selected faces, bolt holes or bosses offset into
-  solid material.
+**C. Stochastic / organic**
+- Voronoi foam: edges (struts) or faces (cells)
+- **Toned Voronoi:** seed density follows a field (painted region, skin depth,
+  axis, point). This is the shoe-sole look: small dense cells at the painted
+  area, large open cells elsewhere
+- Smoothed Voronoi (filleted, organic), and Voronoi on the surface only (skin
+  perforation)
+
+**D. 2.5D / surface patterns**
+- Honeycomb, triangle and square extrusions along an axis or a painted
+  surface's normal
+- Skin perforations ("windows"), scales and knurl textures from painted regions
+
+**E. Conformal mapping (the cylinder example)**
+- Cylindrical and spherical coordinate lattices: cells wrap around an axis or
+  a point, so a tube gets complete cells around its circumference
+- Painted-surface conformal: layers of cells follow a curved painted surface
+
+### Modifiers (apply to any lattice)
+- **Toning:** wall/strut thickness and cell size driven by a field: distance
+  from a painted region, depth below the skin, along an axis, radial from a
+  point. Shown as a simple ramp or curve editor.
+  - Thickness toning: ✅ in M1
+  - Cell-size toning for periodic lattices is done phase-correctly: blend
+    between lattices at a few discrete sizes, or warp space with a
+    smoothly-scaled coordinate map. Naive per-point frequency changes distort
+    the pattern far from the origin.
+  - Voronoi tones naturally through seed density.
+- **Smooth blend:** filleted junction between the shell and the lattice. ✅
+- **Keep-solid regions:** painted solid pads ✅, bolt holes and bosses.
 - **Escape holes:** auto-suggested or placed manually.
-- **Transform:** rotate, scale or stretch the lattice independently of the part.
+- **Transform:** rotate ✅, shift ✅, scale or stretch the lattice independently
+  of the part.
 - **Two-lattice transition:** morph between two lattice types across the part.
+
+### Overhang-safe mode (supportless 316L)
+
+A setting with a build direction and an angle limit (default **45°**). Any
+surface facing downward at less than the limit from the plate is unprintable
+without supports.
+
+1. **Self-supporting lattice families.** Strut lattices where every strut is
+   at least the limit from horizontal: vertical struts plus diagonals,
+   horizontals removed. The cell is auto-stretched in Z so diagonals meet the
+   angle; BCC diagonals are only 35° unless the cell is stretched √2× in Z.
+   Voronoi gets an angle-constrained mode that removes or redirects edges
+   flatter than the limit.
+2. **Overhang guard on any lattice.** A top-down layer sweep adds small 45°
+   cones under any remaining down-facing area. This matters for TPMS: every
+   TPMS surface mathematically has some points facing straight down. They are
+   tiny and usually print, but the guard *guarantees* the limit. It is a
+   z-ordered slab pass, so it fits the chunked mesher.
+3. **Verification.** An overhang map colours any remaining violations, and
+   export warns if any exist. The outer skin's own overhangs depend on part
+   orientation, which the user sets with the build-direction gizmo.
 
 ## 6. Architecture
 
@@ -117,7 +200,7 @@ for metal, their channels are open so powder can escape, and they look great.
 └──────────────────────────┬──────────────────────────────────┘
                            │ JNI (thin, coarse-grained API)
 ┌──────────────────────────┴──── core (C++20, no Android deps) ┐
-│ io/      STL reader/writer, 3MF writer (streamed), STEP (OCCT)│
+│ io/      STL reader + streamed binary STL writer, STEP (OCCT)│
 │ sdf/     mesh→SDF: BVH + generalized winding number sign,     │
 │          narrow-band sparse brick grid (8³ bricks, fp16)      │
 │ field/   field IR: nodes (TPMS, struts, booleans, blend,      │
@@ -157,44 +240,43 @@ for metal, their channels are open so powder can escape, and they look great.
 | Purpose | Library | License |
 |---|---|---|
 | STEP import + tessellation | OpenCASCADE (OCCT) 7.8+ | LGPL 2.1 |
-| Mesh simplification | meshoptimizer | MIT |
-| 3MF zip container | miniz | MIT |
-| Math | glm | MIT |
+| Mesh simplification (M5) | meshoptimizer | MIT |
 | Vulkan memory | VulkanMemoryAllocator | MIT |
 | Shader build (build time only) | glslang / glslc | BSD/Apache |
-| Tests | doctest | MIT |
-| JSON (projects) | nlohmann/json | MIT |
+| JSON (projects, M4) | nlohmann/json | MIT |
+
+M1 core has **zero external dependencies** (own math, STL I/O, BVH, test harness).
 
 ## 7. Size and resolution reality check
 
-| Case | Example | Grid spacing | Est. triangles | Est. 3MF size |
+| Case | Example | Grid spacing | Est. triangles | Est. STL size |
 |---|---|---|---|---|
-| Small | 10 mm part, 1.5 mm gyroid, 0.4 mm wall | 0.02–0.05 mm | 0.5–3 M | 10–60 MB |
-| Medium | 100 mm bracket, 4 mm gyroid | 0.08 mm | 10–40 M | 0.2–0.8 GB |
-| Large | 300×300×200 block, 6 mm gyroid | 0.1 mm | 300 M–1 B+ | 5–20 GB |
+| Small | 10 mm part, 1.5 mm gyroid, 0.4 mm wall | 0.02–0.05 mm | 0.5–3 M | 25–150 MB |
+| Medium | 100 mm bracket, 4 mm gyroid | 0.08 mm | 10–40 M | 0.5–2 GB |
+| Large | 300×300×200 block, 6 mm gyroid | 0.1 mm | 300 M–1 B+ | 15–50 GB (simplify!) |
 
 Mitigations for large parts:
 - Adaptive simplification (flat areas get large triangles) cuts the count by
   roughly 3–10×.
-- 3MF is compressed and much smaller than binary STL.
 - Warn the user before export, and suggest larger cells or a coarser
   resolution when the estimate is too large.
-- **Open question:** what input the user's slicer accepts. If it can take
-  slices directly (CLI contours or a custom format), a direct-slice export would
-  skip meshing entirely for huge parts. Planned for Milestone 5.
+- Binary STL tops out at about 4.29 billion triangles. That's enough, but the
+  file gets huge, so simplification matters most for large parts.
 
 ## 8. Repository layout
 
 ```
-core/                 C++20 engine (portable)
-  include/latticer/
-  src/{io,sdf,field,eval,mesh,check,render}/
-  shaders/            GLSL compute/frag → SPIR-V at build time
+core/                 C++20 engine (portable, no dependencies)
+  include/latticer/   math, mesh, stl, bvh, distance_field, field, mesher,
+                      paint, recipe, pipeline
+  src/
+  shaders/            (M4) GLSL compute/frag → SPIR-V at build time
   tests/
 cli/                  `latticer` command-line tool (Linux, for dev/testing)
 android/              Gradle project: Kotlin/Compose app + JNI bridge
   app/src/main/cpp/   JNI glue, links core
 samples/              test parts (STL/STEP) + reference recipes
+tools/                render_stl.py (headless preview images)
 docs/
 .github/workflows/    CI: core tests on Linux, APK build artifact
 PLAN.md
@@ -202,47 +284,57 @@ PLAN.md
 
 ## 9. Milestones
 
-### M1: Core engine and CLI (Linux)
-- STL import, mesh→SDF (narrow band, winding-number sign handles imperfect STLs).
-- Field IR: sheet/network gyroid + diamond, shell, intersect/union, smooth blend.
-- CPU evaluator and chunked surface-nets mesher, writing streamed STL/3MF.
-- Volume, mass and weight-saved stats; 316L/PA12 presets.
-- CLI: `latticer part.stl --preset 316L --shell 1.0 --lattice gyroid:sheet --cell 5 --wall 0.45 -o out.3mf`
-- **Done when:** test parts produce watertight, manifold output that opens in
-  the user's slicer; unit tests pass in CI.
+### M1: Core engine and CLI (Linux) ✅
+- STL import, mesh→SDF (sparse narrow band + coarse long-range grid;
+  winding-number sign handles imperfect STLs).
+- Field IR (bytecode) + CPU evaluator: gyroid, diamond, Schwarz-P, Neovius in
+  sheet/network form. Distance estimate is Newton-refined, so walls are
+  accurate to ~1%.
+- Shell + infill, exposed lattice, smooth blend; chunked, watertight
+  marching-cubes mesher (crack-free generated table), streamed binary STL.
+- Painted regions: selection rules (normal cone, tap-fill seed, sphere brush,
+  box) → distance field → thickness toning, lattice alignment, solid pad.
+- Volume, mass, weight-saved stats; 316L/PA12 presets; printability warnings;
+  JSON report; preview renderer (`tools/render_stl.py`).
+- 21 unit/integration tests (watertightness, seams, volumes, grading, paint).
 
-### M2: Android app v0.1
+### M2: Lattice library and toning (core + CLI)
+- Strut-lattice engine: beam segments → capsule distance field with node
+  fillets, tapered and toned diameters. All of library B.
+- Voronoi foam (struts and cells) with **toned seed density**.
+- **Cell-size toning** for TPMS and struts (phase-correct).
+- More TPMS (library A), conformal cylindrical and spherical mapping (E).
+- **Overhang-safe mode:** self-supporting families, overhang guard, overhang map.
+- Mesh simplification (meshoptimizer) on export: thin-walled lattices produce
+  very large STLs (a 60 mm bracket ≈ 900 MB raw).
+
+### M3: Android app v0.1
 - Gradle/NDK project; core cross-compiled for arm64-v8a.
-- Import through the file picker, recipe panel (Compose), Vulkan viewport with
-  a live raymarched preview.
+- Import through the file picker, adaptive layout (tablet and phone), recipe
+  panel (Compose), lattice gallery, Vulkan viewport with a live raymarched
+  preview.
+- S Pen painting: brush, eraser, tap-fill, layers, wired to the core's
+  painted-region effects.
 - Export in a foreground service with progress, then save or share.
 - APK built by CI and sideloaded.
-- **Done when:** the M1 pipeline runs on the 8 Gen 2 device with live preview
+- **Done when:** the pipeline runs on the 8 Gen 2 device with live preview
   above 30 fps on a medium part.
 
-### M3: GPU evaluation and printability checks
+### M4: GPU evaluation and printability checks
 - Vulkan compute evaluator, so export runs on the GPU (target ≥5× faster than
   CPU on device).
-- Build-direction gizmo and overhang map (316L).
+- Build-direction gizmo, overhang map in the viewport.
 - Trapped-powder detection: flood-fill the empty space from outside and
   highlight closed pockets.
 - Thickness heat map, and escape-hole suggestion/placement.
-- **Done when:** a deliberately closed-cell design is flagged and fixed by the
-  suggested holes.
 
-### M4: More inputs and lattices
-- STEP import via OCCT, including face selection for keep-solid regions.
-- All Priority-1 TPMS types, grading ramp editor, lattice transforms.
-- Priority-2 strut lattices with metal-safe auto-orientation.
+### M5: Inputs, projects, big parts
+- STEP import via OCCT, including face selection.
 - Project save/load, undo/redo, custom presets.
-
-### M5: Big parts and polish
-- Adaptive simplification, pre-export size/triangle estimate.
 - Resumable export (a thermal-throttle or app-kill doesn't lose progress).
-- Direct slice export, if the user's slicer supports it (see §7).
 
-### M6: Decorative features and Advanced mode
-- Voronoi, surface window patterns, two-lattice transitions.
+### M6: Advanced
+- Two-lattice transitions, painted-surface conformal lattices, skin textures.
 - Node-graph Advanced mode on top of the same field IR.
 
 ## 10. Development workflow
@@ -268,6 +360,7 @@ PLAN.md
 
 ## 12. Open questions
 
-1. Which file format does the user's slicer prefer: STL or 3MF? Would it accept
-   direct slice/contour input for very large parts?
-2. Phone or tablet for primary use? This affects UI layout density.
+- ~~Output format~~ → binary STL.
+- ~~Phone or tablet~~ → tablet first, phone supported, S Pen always available.
+- Cell-size toning approach for periodic lattices (blend vs. warp): prototype
+  both in M2 and choose by look and accuracy.

@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.20)
+project(latticer LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+option(LATTICER_BUILD_CLI "Build the latticer command-line tool" ON)
+option(LATTICER_BUILD_TESTS "Build unit tests" ON)
+
+add_subdirectory(core)
+if(LATTICER_BUILD_CLI)
+  add_subdirectory(cli)
+endif()
+if(LATTICER_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(core/tests)
+endif()
