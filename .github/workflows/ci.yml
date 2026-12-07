@@ -28,3 +28,8 @@ jobs:
             --res 0.2 --json sf.json --quiet | tee sf.txt
           grep -q "still unsupported: 0.0 mm2 inside the part" sf.txt
           ./build/cli/latticer info sf.stl | grep -q "watertight     yes"
+          ./build/cli/latticer run bracket.stl -o vor.stl --preset PA12 --mode lattice --lattice voronoi \
+            --cell 5 --wall 1.0 --paint seed:20,0,12 --cell-grade paint:3.5:7:12 --close-beams \
+            --res 0.25 --quiet | tee vor.txt
+          grep -q "closing beams along the surface" vor.txt
+          ./build/cli/latticer info vor.stl | grep -q "watertight     yes"

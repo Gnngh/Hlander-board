@@ -1,5 +1,6 @@
 # Portable core engine: no platform or third-party dependencies.
 add_library(latticer_core STATIC
+  src/beams.cpp
   src/bvh.cpp
   src/distance_field.cpp
   src/field.cpp
@@ -10,7 +11,9 @@ add_library(latticer_core STATIC
   src/paint.cpp
   src/pipeline.cpp
   src/recipe.cpp
+  src/stochastic.cpp
   src/stl.cpp
+  src/voronoi.cpp
 )
 target_include_directories(latticer_core PUBLIC include)
 find_package(Threads REQUIRED)

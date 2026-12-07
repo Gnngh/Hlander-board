@@ -61,6 +61,8 @@ ResolvedRecipe resolveRecipe(const Recipe& in) {
     rr.info = latticeInfo(in.lattice);
     Recipe& r = rr.r;
     const bool strut = rr.info.family == LatticeFamily::Strut;
+    const bool stochastic = rr.info.family == LatticeFamily::Stochastic;
+    const bool beamLike = strut || (stochastic && r.lattice != LatticeType::VoronoiCells);
     if (!(r.cell > 0)) throw std::invalid_argument("cell size must be positive");
     if (length(r.buildDir) < 1e-6f) throw std::invalid_argument("build direction must be non-zero");
     rr.buildDir = normalize(r.buildDir);
@@ -73,7 +75,7 @@ ResolvedRecipe resolveRecipe(const Recipe& in) {
         throw std::invalid_argument("guard angle must be at least the overhang limit");
 
     if (r.shell < 0) r.shell = rr.preset.shell;
-    if (r.wall < 0) r.wall = strut ? rr.preset.minStrut * 1.3f : rr.preset.minWall * 1.25f;
+    if (r.wall < 0) r.wall = beamLike ? rr.preset.minStrut * 1.3f : rr.preset.minWall * 1.25f;
     if (r.ramp.source != WallRamp::Source::None) {
         if (r.ramp.nearWall <= 0) r.ramp.nearWall = r.wall;
         if (r.ramp.farWall <= 0) r.ramp.farWall = r.wall;
@@ -95,11 +97,32 @@ ResolvedRecipe resolveRecipe(const Recipe& in) {
     }
     // TPMS in support-free mode: the lattice stays upright (spins about the build axis only)
     // and the overhang guard thickens the shallow down-facing patches.
+    if (stochastic) {
+        if (r.cellRamp.source != WallRamp::Source::None) {
+            if (r.cellRamp.nearCell <= 0) r.cellRamp.nearCell = r.cell;
+            if (r.cellRamp.farCell <= 0) r.cellRamp.farCell = r.cell;
+            if (!(r.cellRamp.distance > 0)) throw std::invalid_argument("cell grading distance must be positive");
+            rr.minCell = std::min(r.cellRamp.nearCell, r.cellRamp.farCell);
+            rr.maxCell = std::max(r.cellRamp.nearCell, r.cellRamp.farCell);
+        } else {
+            rr.minCell = rr.maxCell = r.cell;
+        }
+        if (r.supportFree && r.lattice == LatticeType::Delaunay && r.mode != DesignMode::Solid) {
+            // Only edges steep enough are kept; seeds are spread 1.5x taller so more qualify.
+            rr.zStretch = 1.5f;
+            rr.minBeamAngleDeg = rr.overhangDeg + r.supportFreeMarginDeg;
+        } else {
+            rr.minBeamAngleDeg = 0;  // random edges run in every direction
+        }
+    } else if (r.cellRamp.source != WallRamp::Source::None) {
+        throw std::invalid_argument("cell-size grading is available for stochastic lattices (voronoi, delaunay)");
+    }
     const bool graded = r.ramp.source != WallRamp::Source::None;
     float minFeature = r.mode == DesignMode::Solid ? 1.0f : r.wall;
     float maxFeature = r.wall;
-    if (!strut && r.form == LatticeForm::Network) minFeature = maxFeature = r.cell * 0.25f;
-    if (graded && (strut || r.form == LatticeForm::Sheet)) {
+    if (rr.info.family == LatticeFamily::Tpms && r.form == LatticeForm::Network)
+        minFeature = maxFeature = r.cell * 0.25f;
+    if (graded && (strut || stochastic || r.form == LatticeForm::Sheet)) {
         minFeature = std::min(r.ramp.nearWall, r.ramp.farWall);
         maxFeature = std::max(r.ramp.nearWall, r.ramp.farWall);
     }
@@ -113,7 +136,8 @@ ResolvedRecipe resolveRecipe(const Recipe& in) {
         float pv = r.mode == DesignMode::ShellInfill ? r.shell / 5.0f : 0.2f;
         r.partVoxel = clampf(std::max(pv, r.voxel), r.voxel, 0.25f);
     }
-    rr.usesPaint = r.alignToPaint || r.solidPad > 0 || r.ramp.source == WallRamp::Source::Paint;
+    rr.usesPaint = r.alignToPaint || r.solidPad > 0 || r.ramp.source == WallRamp::Source::Paint ||
+                   r.cellRamp.source == WallRamp::Source::Paint;
     return rr;
 }
 
@@ -123,6 +147,14 @@ double latticeRelativeDensity(const ResolvedRecipe& rr) {
         const double d = r.wall;
         return strutLengthPerCell(rr.beams, rr.zStretch) * r.cell * kPi * d * d / 4.0 /
                (double(r.cell) * r.cell * r.cell * rr.zStretch);
+    }
+    if (rr.info.family == LatticeFamily::Stochastic) {
+        // Voronoi statistics: edge length 5.8/s^2 and wall area 2.9/s per volume (s = cell);
+        // Delaunay edges ~10/s^2.
+        const double s = r.cell, d = r.wall;
+        if (r.lattice == LatticeType::VoronoiCells) return std::min(1.0, 2.9 * d / s);
+        const double lv = (r.lattice == LatticeType::Delaunay ? 10.0 : 5.8) / (s * s);
+        return std::min(1.0, lv * kPi * d * d / 4.0);
     }
     if (r.form == LatticeForm::Network) return 0.5;
     return r.wall * tpmsAreaFactor(rr.info.tpms) / r.cell;
@@ -134,6 +166,34 @@ std::vector<std::string> validateRecipe(const ResolvedRecipe& rr, const Box3& bo
     const ProcessPreset& p = rr.preset;
     if (r.mode == DesignMode::Solid) return w;
     const bool strut = rr.info.family == LatticeFamily::Strut;
+    const bool stochastic = rr.info.family == LatticeFamily::Stochastic;
+    const bool cells = r.lattice == LatticeType::VoronoiCells;
+    if (stochastic && !cells) {
+        const float dmin = r.ramp.source != WallRamp::Source::None ? std::min(r.ramp.nearWall, r.ramp.farWall) : r.wall;
+        if (dmin < p.minStrut)
+            w.push_back(fmt("beam diameter %.2f mm is below the %.2f mm minimum for this process", dmin, p.minStrut));
+        if (rr.maxFeature > rr.minCell * 0.3f)
+            w.push_back(fmt("beams %.2f mm are thick for %.1f mm cells; openings may close up", rr.maxFeature,
+                            rr.minCell));
+        if (rr.overhangDeg > 0 && !r.supportFree && !rr.guard)
+            w.push_back("random beams run in every direction, some flatter than the overhang limit: use "
+                        "--support-free (delaunay) or --guard");
+        if (r.closeBeams && r.lattice != LatticeType::Voronoi)
+            w.push_back("--close-beams applies to the voronoi lattice; ignored");
+        if (r.closeBeams && r.lattice == LatticeType::Voronoi && r.mode != DesignMode::LatticeOnly)
+            w.push_back("--close-beams is for lattice mode; with a skin the beams already end on it");
+        if (r.supportFree && r.lattice == LatticeType::Voronoi)
+            w.push_back("support-free Voronoi foam relies on the guard (gussets under flat edges); "
+                        "delaunay --support-free is lighter");
+    }
+    if (cells) {
+        if (r.wall < p.minWall)
+            w.push_back(fmt("wall %.2f mm is below the %.2f mm minimum for this process", r.wall, p.minWall));
+        const Vec3 s = bounds.size();
+        if (std::min({s.x, s.y, s.z}) > rr.minCell * 1.5f)
+            w.push_back("closed Voronoi cells trap powder inside a solid part; this form is meant for thin "
+                        "plates (perforated pattern) or needs drain holes");
+    }
     if (strut) {
         const float dmin = r.ramp.source != WallRamp::Source::None ? std::min(r.ramp.nearWall, r.ramp.farWall) : r.wall;
         if (dmin < p.minStrut)
@@ -150,7 +210,7 @@ std::vector<std::string> validateRecipe(const ResolvedRecipe& rr, const Box3& bo
         w.push_back("support-free without the guard: the skin's ceiling has to bridge between beam tops");
     if (r.supportFree && !strut && !rr.guard)
         w.push_back("support-free TPMS without the guard: the sheets have shallow down-facing patches");
-    if (!strut && r.form == LatticeForm::Sheet) {
+    if (rr.info.family == LatticeFamily::Tpms && r.form == LatticeForm::Sheet) {
         if (r.wall < p.minWall)
             w.push_back(fmt("wall %.2f mm is below the %.2f mm minimum for this process", r.wall, p.minWall));
         if (r.ramp.source != WallRamp::Source::None &&
@@ -160,8 +220,9 @@ std::vector<std::string> validateRecipe(const ResolvedRecipe& rr, const Box3& bo
         if (r.wall > r.cell * 0.4f)
             w.push_back(fmt("wall %.2f mm is thick for a %.1f mm cell; channels may close up", r.wall, r.cell));
     }
-    if (r.cell < p.minCell)
-        w.push_back(fmt("cell %.1f mm is below %.1f mm; powder may not escape", r.cell, p.minCell));
+    const float smallestCell = stochastic ? rr.minCell : r.cell;
+    if (smallestCell < p.minCell)
+        w.push_back(fmt("cell %.1f mm is below %.1f mm; powder may not escape", smallestCell, p.minCell));
     if (r.mode == DesignMode::ShellInfill) {
         if (r.shell < p.minWall)
             w.push_back(fmt("shell %.2f mm is below the %.2f mm minimum", r.shell, p.minWall));
@@ -212,7 +273,15 @@ Program buildProgram(const ResolvedRecipe& rr, const Box3& bounds, const Frame* 
     }
 
     Arg lattice;
-    if (rr.info.family == LatticeFamily::Strut) {
+    if (rr.info.family == LatticeFamily::Stochastic) {
+        // Seeds, beams and walls are generated by the pipeline (context slots 0); beam radii
+        // are already toned per end.
+        if (r.lattice == LatticeType::VoronoiCells) {
+            lattice = b.sub(b.voronoiWall(P, 0), b.mul(wall, FieldBuilder::k(0.5f)));
+        } else {
+            lattice = b.beams(P, 0);  // includes the closing beams along the surface, if asked
+        }
+    } else if (rr.info.family == LatticeFamily::Strut) {
         // Include every periodic image that can reach into a cell (beam radius + fillet).
         const float reach = 0.5f * rr.maxFeature * 1.3f / r.cell + 0.02f;
         std::vector<Vec3> pts;

@@ -3,7 +3,9 @@
 A simple-but-powerful lattice designer for **SLS (PA12)** and **metal LPBF (316L)**,
 headed for Android tablets with S Pen. See [PLAN.md](PLAN.md) for the full plan.
 
-**Status:** M1 done: the core engine + command-line tool (Linux). The Android app comes in M3.
+**Status:** M1 done: the core engine + command-line tool (Linux). M2 (lattice library) in
+progress: strut lattices, support-free mode with the overhang guard, and random
+(Voronoi/Delaunay) lattices are in. The Android app comes in M3.
 
 ## Build and test
 
@@ -57,9 +59,38 @@ Anything left "on its outer surface" is the part's own overhang: change the buil
 
 ![Skin ceiling seen from below, without and with the overhang guard](docs/renders/ceiling_guard.png)
 
+Random lattices: Voronoi foam (`voronoi`), Voronoi cell walls (`voronoi-cells`) and
+random struts (`delaunay`). Cell size can be toned from the paint or the skin
+(`--cell-grade`), like wall thickness:
+
+```sh
+# Shoe sole: 3 mm cells at the painted sole, 7 mm cells 10 mm up; beams cut by the
+# surface are joined by beams running along it (--close-beams), no dangling ends.
+$B run sole.stl -o sole_foam.stl --preset PA12 --mode lattice --lattice voronoi --wall 1.0 \
+   --paint normal:0,0,-1 --cell-grade paint:3:7:10 --close-beams
+
+# Bike seat: a thin plate perforated by Voronoi cells, the painted pad solid, cells
+# shrinking toward it.
+$B run seat.stl -o seat_vc.stl --preset PA12 --mode lattice --lattice voronoi-cells \
+   --wall 1.4 --paint sphere:35,0,4:22 --solid-pad 0.5 --cell-grade paint:4:10:25
+
+# Support-free random struts for 316L: only steep pairs are kept, the guard does the rest.
+$B run part.stl -o out.stl --lattice delaunay --cell 5 --support-free
+```
+
+Seeds near the surface are mirrored across it, so the cells end exactly on the part's
+faces: beams end *on* the surface, `--close-beams` traces the cell pattern on every face
+(with ribs along sharp edges), and in walls thinner than a cell the seeds sit on the
+mid-surface, so the holes go straight through. `--seed N` gives another random layout.
+
+![Graded Voronoi sole: open, and with closing beams (below, above)](docs/renders/voronoi_sole.png)
+
+![Perforated seat with solid pad, Voronoi plate, support-free Delaunay struts](docs/renders/voronoi_plate_delaunay.png)
+
 Run `latticer help` for all options: lattice types (`gyroid`, `diamond`, `schwarzp`,
-`neovius`; `:sheet` or `:network`), modes (`shell`, `lattice`, `solid`), toning, painting
-rules, resolution, JSON report.
+`neovius`; `:sheet` or `:network`; strut lattices; `voronoi`, `voronoi-cells`,
+`delaunay`), modes (`shell`, `lattice`, `solid`), toning, painting rules, resolution,
+JSON report.
 
 | Section of a toned gyroid bracket | Ball toned from a painted half | Seat-like plate: painted strip masked solid |
 |---|---|---|

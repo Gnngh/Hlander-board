@@ -38,6 +38,12 @@ const std::vector<LatticeInfo>& latticeCatalogue() {
          TpmsType::Gyroid, "diamond-shaped windows, organic"},
         {LatticeType::Octahedron, "octahedron", "Octahedron", LatticeFamily::Strut, TpmsType::Gyroid,
          "octahedra joined at their tips"},
+        {LatticeType::Voronoi, "voronoi", "Voronoi foam", LatticeFamily::Stochastic, TpmsType::Gyroid,
+         "random open-cell foam, bone-like; cell size can be toned"},
+        {LatticeType::Delaunay, "delaunay", "Random struts (Delaunay)", LatticeFamily::Stochastic,
+         TpmsType::Gyroid, "random triangulated struts, stiff; support-free capable"},
+        {LatticeType::VoronoiCells, "voronoi-cells", "Voronoi cell walls", LatticeFamily::Stochastic,
+         TpmsType::Gyroid, "closed cells; in thin plates a perforated Voronoi pattern"},
     };
     return cat;
 }

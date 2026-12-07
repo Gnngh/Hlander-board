@@ -44,6 +44,14 @@ struct WallRamp {
     float distance = 10;  // ramp length (mm)
 };
 
+// Cell-size grading (stochastic lattices: seed spacing), from the skin or the painted region.
+struct CellRamp {
+    WallRamp::Source source = WallRamp::Source::None;
+    float nearCell = 0;   // cell size at the source; <=0 = cell
+    float farCell = 0;    // cell size at `distance` and beyond; <=0 = cell
+    float distance = 10;  // ramp length (mm)
+};
+
 struct Recipe {
     Process process = Process::Metal316L;
     DesignMode mode = DesignMode::ShellInfill;
@@ -59,6 +67,9 @@ struct Recipe {
 
     float blend = -1;          // smooth fillet between skin and lattice (mm); <0 = auto
     WallRamp ramp;
+    CellRamp cellRamp;         // stochastic lattices
+    bool closeBeams = false;   // voronoi, exposed mode: beams along the surface join cut beams
+    uint32_t randomSeed = 1;   // stochastic lattices
 
     // Painted-region effects (need a non-empty painted region).
     bool alignToPaint = false; // orient the lattice to the painted surface
@@ -94,6 +105,8 @@ struct ResolvedRecipe {
     float zStretch = 1;
     float minBeamAngleDeg = 90;
     int removedBeams = 0;
+    // Stochastic lattices: range of the (graded) cell size.
+    float minCell = 0, maxCell = 0;
 };
 
 ResolvedRecipe resolveRecipe(const Recipe& recipe);

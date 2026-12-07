@@ -1,7 +1,8 @@
 # Lattice Designer for Android — Project Plan
 
 > Working name: **Latticer** (placeholder, rename anytime)
-> Status: M1 (core engine + CLI) done; M2 (lattice library + toning) next
+> Status: M1 (core engine + CLI) done; M2 (lattice library + toning) in progress:
+> strut lattices, overhang-safe mode and Voronoi/Delaunay lattices done
 
 ## 1. Vision
 
@@ -148,12 +149,14 @@ usable with every modifier (toning, painting, transforms, overhang guard).
 - Strut options: constant, tapered, or toned diameter; smooth node fillets
 
 **C. Stochastic / organic**
-- Voronoi foam: edges (struts) or faces (cells)
-- **Toned Voronoi:** seed density follows a field (painted region, skin depth,
-  axis, point). This is the shoe-sole look: small dense cells at the painted
-  area, large open cells elsewhere
-- Smoothed Voronoi (filleted, organic), and Voronoi on the surface only (skin
-  perforation)
+- ✅ Voronoi foam: edges (struts, filleted nodes) or faces (cells) *(M2)*
+- ✅ **Toned Voronoi:** seed density follows a field (painted region or skin
+  depth). This is the shoe-sole look: small dense cells at the painted area,
+  large open cells elsewhere *(M2)*
+- ✅ Random struts (Delaunay), support-free capable *(M2)*
+- ✅ Closing beams: the cell pattern traced on the surface *(M2)*
+- Voronoi toned along an axis or from a point; Voronoi on the surface only
+  (skin perforation of a thick part)
 
 **D. 2.5D / surface patterns**
 - Honeycomb, triangle and square extrusions along an axis or a painted
@@ -186,8 +189,8 @@ usable with every modifier (toning, painting, transforms, overhang guard).
 
 **Status:** done in the core: support-free transform, computed eligibility,
 build-direction-aware lattices, overhang measurement, **layer-sweep support
-analysis** and the **overhang guard**. Remaining: the red overlay in the app,
-and closing open beams at the boundary (beam engine, M2).
+analysis**, the **overhang guard** and support-free random struts (Delaunay).
+Remaining: the red overlay in the app.
 
 Two gaps showed up when measuring real output, and both are now handled:
 - **Ceilings:** in skin + infill mode, the skin's inner ceiling is flat and
@@ -265,20 +268,27 @@ The user's reference images, and what the engine needs for each:
 
 | Look | Technique | Milestone |
 |---|---|---|
-| **Bike seat**: painted area solid, rest perforated by Voronoi | *Mask* (paint → keep solid through the thickness) + Voronoi surface/volume lattice in a thin shell, cells shrinking toward the mask edge | Mask ✅ M1 (via solid pad, gyroid demo), Voronoi M2 |
-| **Shoe soles**: Voronoi foam, dense at the painted soles | Voronoi with **toned seed density** from the painted region | M2 |
+| **Bike seat**: painted area solid, rest perforated by Voronoi | *Mask* (paint → keep solid through the thickness) + Voronoi cell walls in the thin plate, cells shrinking toward the mask edge | ✅ M2 (solid pad + `voronoi-cells` + cell grading); solid rim M2 |
+| **Shoe soles**: Voronoi foam, dense at the painted soles | Voronoi with **toned seed density** from the painted region | ✅ M2 |
 | **Ball, perforated sheet** densifying toward one pole | TPMS sheet with cell-size + wall toning from a painted half | Wall ✅ M1, cell size M2 |
 | **Ball, triangulated struts** (geodesic look) | *Surface mesh lattice*: remesh the surface into near-equal triangles, turn edges into beams (plus optional inner layers) | M2 |
 | **Cone / cylinder** with full cells around and solid flanges | *Conformal* cylindrical lattice (cells wrap the axis) + masked flanges and bolt-hole rings | M2 |
 | **Tray**: hex/Voronoi panels, solid rim and screw bosses | 2.5D honeycomb or Voronoi extrusion + masked rim + keep-solid rings around holes | M2 |
 | **Dense strut block** | Unit-cell strut lattices (BCC, octet, …) | M2 |
-| **"Closing open beams"** cube with a spherical cut | Beams clipped by the part are joined by new beams running *along the surface*, so there are no dangling strut ends | M2 |
+| **"Closing open beams"** cube with a spherical cut | Beams clipped by the part are joined by new beams running *along the surface*, so there are no dangling strut ends | ✅ M2 for Voronoi; periodic struts M2 |
 
 ### Beam engine (M2 core)
 
 Strut, Voronoi, surface-mesh and conformal lattices all come down to one thing:
 a **graph of beams** (segments with radius at each end), turned into a
 distance field.
+
+**Status:** ✅ the engine and the Voronoi/Delaunay generators. Beams are exact
+round cones (tapered, a radius per end), the two nearest beams are smooth-unioned
+(node fillets), and a uniform grid with per-cell candidate lists answers queries
+(exact near the beams, a lower bound farther away). The unit-cell lattices of
+library B still use their analytic periodic field; moving them onto the engine
+(for tapering and boundary closing) is next.
 
 - **Generators:**
   - Unit-cell tiling for library B, optionally mapped through cylindrical or
@@ -294,6 +304,44 @@ distance field.
   so it combines with shells, masks, toning and the overhang guard.
 - **Overhang filter:** beams flatter than the limit are removed or rerouted in
   overhang-safe mode.
+
+### Stochastic lattices (M2) ✅
+
+- **Seeds:** Poisson-disk sampling with a spatially varying spacing (the toning
+  field), deterministic per `--seed`. Candidates that land outside the part don't
+  use up the tries, so thin walls fill to the right density (a 3 mm plate gets
+  101 seeds for a 100-cell target at 4 mm).
+- **Cells:** each seed's cell is clipped by the bisector planes of its neighbours,
+  in parallel, until no farther seed can cut it. Edges are identified by their seed
+  triple and emitted once.
+- **Mirrored seeds:** every seed within reach of the surface is mirrored across its
+  nearest face and across the other faces it sits squarely over (box edges,
+  corners, both sides of a thin wall). The cells then end exactly on the surface:
+  in tests the interior cells tile a box to its exact volume, and every edge that
+  reaches the surface meets an edge of the surface pattern. A seed, its mirror, a
+  neighbour and the neighbour's mirror always lie on one circle, which makes every
+  surface vertex degenerate; each mirror is pushed out by its own tiny amount
+  (< 1 µm) to break the tie.
+- **Closing beams** (`--close-beams`): the cell faces on the surface give its
+  Voronoi pattern; those edges become beams lying r under the surface (along a
+  sharp edge, offset along the bisector).
+- **Thin walls:** a seed between two opposite faces closer than its cell size
+  moves onto the mid-surface (crowded ones are thinned out), so the walls run
+  square through the plate: mean wall tilt 0.016 vs. 0.158 without.
+- **Voronoi cell walls** use a wall-distance field (distance to the nearest
+  bisector plane, from per-grid-cell candidate lists), from the interior seeds.
+- **Support-free Delaunay:** seeds are spread 1.5× taller in the build direction
+  and only pairs at ≥ limit + 5° are kept; the guard covers the rest.
+
+Measured:
+
+| Case | Result |
+|---|---|
+| Sole block 60×24×12, PA12, cells 3 → 7 mm from the painted sole | 233 seeds; open 2.14 g, with closing beams 3.36 g; watertight |
+| Full-size sole block 280×100×25, cells 4 → 8 mm, closing beams | 3,223 seeds, 38k beams in 0.2 s; 4.6 s total on 4 cores; 8.6 M triangles |
+| Seat plate, `voronoi-cells`, painted pad solid, cells 4 → 10 mm | 198 seeds, 7.7 g of 18.9 g; watertight |
+| 24 mm cube, exposed SF Delaunay, 316L | 0.6 mm² flagged by the layer check, guard leaves 0 inside |
+| 24 mm cube, skin + SF Delaunay | ceiling 442 mm² → guard adds 4.4 g → 0 inside |
 
 ### Masking (paint = keep solid)
 - ✅ M1: `solid pad`. Material within *N* mm of the painted surface stays
@@ -413,19 +461,23 @@ PLAN.md
 - Volume, mass, weight-saved stats; 316L/PA12 presets; printability warnings;
   JSON report; preview renderer (`tools/render_stl.py`).
 - 21 unit/integration tests (watertightness, seams, volumes, grading, paint).
+  38 by now, with support analysis, guard, beams and Voronoi.
 
 ### M2: Lattice library and toning (core + CLI)
-- Beam engine (§5a): beam graph → distance field with node fillets, tapered
-  and toned diameters, boundary closing. All of library B.
+- Beam engine (§5a): ✅ beam graph → distance field with node fillets, tapered
+  and toned diameters; ✅ boundary closing for Voronoi. Next: library B on the
+  engine, closing open beams for periodic struts.
 - Surface-mesh lattices (geodesic ball) and through-thickness masks, hole rings,
   solid rim.
-- Voronoi foam (struts and cells) with **toned seed density**.
+- ✅ Voronoi foam (struts and cells) and Delaunay struts with **toned seed
+  density**, mirrored-seed boundary conformity, closing beams, thin-plate
+  perforation, support-free Delaunay.
 - **Cell-size toning** for TPMS and struts (phase-correct).
 - More TPMS (library A), conformal cylindrical and spherical mapping (E).
 - **Overhang-safe mode:** ✅ build direction, support-free transform and
   computed eligibility, 10 strut lattices, overhang measurement, layer-sweep
-  support analysis, overhang guard (ceilings, TPMS, islands). Left for the beam
-  engine: closing open beams at the boundary.
+  support analysis, overhang guard (ceilings, TPMS, islands), support-free
+  random struts.
 - Mesh simplification (meshoptimizer) on export: thin-walled lattices produce
   very large STLs (a 60 mm bracket ≈ 900 MB raw).
 

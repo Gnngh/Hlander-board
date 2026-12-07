@@ -5,6 +5,7 @@
 // small holes, flipped patches or self-intersections.
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "latticer/mesh.hpp"
@@ -25,6 +26,8 @@ public:
 
     // Closest point on the mesh within sqrt(maxDist2) of p.
     ClosestHit closest(const Vec3& p, float maxDist2 = std::numeric_limits<float>::max()) const;
+    // Same, over the triangles (mesh indices) for which accept() is true.
+    ClosestHit closestIf(const Vec3& p, float maxDist2, const std::function<bool(uint32_t)>& accept) const;
 
     // Generalized winding number: ~1 inside a closed outward-facing mesh, ~0 outside.
     float windingNumber(const Vec3& p) const;
@@ -47,6 +50,8 @@ private:
         float radius = 0;    // radius of a ball around `center` containing the node
     };
     uint32_t buildRecursive(uint32_t first, uint32_t count, std::vector<Vec3>& centroids);
+    template <class Accept>
+    ClosestHit closestImpl(const Vec3& p, float maxDist2, const Accept& accept) const;
     float windingRecursive(uint32_t node, const Vec3& p) const;
 
     const TriMesh* mesh_ = nullptr;

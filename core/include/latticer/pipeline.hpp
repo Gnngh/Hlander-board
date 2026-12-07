@@ -9,6 +9,7 @@
 #include "latticer/mesher.hpp"
 #include "latticer/paint.hpp"
 #include "latticer/recipe.hpp"
+#include "latticer/stochastic.hpp"
 
 namespace lat {
 
@@ -42,6 +43,11 @@ struct PipelineReport {
     bool layered = false;
     SupportStats support;
     double guardMass = 0;       // g added by the overhang guard
+
+    // Stochastic lattices.
+    size_t seeds = 0;
+    size_t beams = 0;
+    double secondsLattice = 0;
 
     // Internals / performance.
     size_t fieldMemoryBytes = 0;

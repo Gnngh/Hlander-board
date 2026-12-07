@@ -1,5 +1,8 @@
 #include "latticer/field.hpp"
 
+#include "latticer/beams.hpp"
+#include "latticer/voronoi.hpp"
+
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
@@ -144,6 +147,16 @@ Arg FieldBuilder::struts(const P3& p, const std::vector<Vec3>& beams, float zStr
     return emit(Op::Struts, p.x, cellSize, radius, offset);
 }
 
+Arg FieldBuilder::beams(const P3& p, int index) {
+    requireP3(p);
+    return emit(Op::Beams, p.x, {}, {}, index);
+}
+
+Arg FieldBuilder::voronoiWall(const P3& p, int index) {
+    requireP3(p);
+    return emit(Op::VoronoiWall, p.x, {}, {}, index);
+}
+
 Program FieldBuilder::finish(Arg out) {
     prog_.out = out;
     Program p = std::move(prog_);
@@ -153,8 +166,8 @@ Program FieldBuilder::finish(Arg out) {
 
 std::string Program::disassemble() const {
     static const char* names[] = {"copy", "add", "sub", "mul", "div", "min", "max", "abs", "neg",
-                                  "smin", "smax", "clamp", "lerp", "smoothstep", "transform",
-                                  "partdist", "paintdist", "tpms", "struts"};
+                                  "smin", "smax", "clamp", "lerp", "smoothstep", "hypot", "transform",
+                                  "partdist", "paintdist", "tpms", "struts", "beams", "voronoiwall"};
     auto arg = [](const Arg& a) {
         std::ostringstream s;
         if (a.isReg()) s << "r" << a.reg; else s << a.imm;
@@ -165,7 +178,8 @@ std::string Program::disassemble() const {
         out << "r" << in.dst << " = " << names[int(in.op)] << " " << arg(in.a) << ", " << arg(in.b)
             << ", " << arg(in.c);
         if (in.op == Op::Tpms) out << "  [" << tpmsName(TpmsType(in.ival)) << "]";
-        if (in.op == Op::PaintDist || in.op == Op::Transform) out << "  [" << in.ival << "]";
+        if (in.op == Op::PaintDist || in.op == Op::Transform || in.op == Op::Beams || in.op == Op::VoronoiWall)
+            out << "  [" << in.ival << "]";
         if (in.op == Op::Struts) out << "  [" << int(params[size_t(in.ival)]) << " beams, z-stretch " << params[size_t(in.ival) + 1] << "]";
         out << "\n";
     }
@@ -183,6 +197,10 @@ Evaluator::Evaluator(const Program& prog, const FieldContext& ctx) : prog_(prog)
         if (in.op == Op::PaintDist && (in.ival < 0 || size_t(in.ival) >= ctx.paint.size() ||
                                        !ctx.paint[in.ival]))
             throw std::runtime_error("program reads a painted region that was not provided");
+        if (in.op == Op::Beams && (in.ival < 0 || size_t(in.ival) >= ctx.beams.size() || !ctx.beams[in.ival]))
+            throw std::runtime_error("program reads a beam set that was not provided");
+        if (in.op == Op::VoronoiWall && (in.ival < 0 || size_t(in.ival) >= ctx.seeds.size() || !ctx.seeds[in.ival]))
+            throw std::runtime_error("program reads a seed set that was not provided");
     }
     regs_.assign(size_t(prog.numRegs + 3) * kBatch, 0.0f);
 }
@@ -260,6 +278,9 @@ void Evaluator::evalBatch(const float* x, const float* y, const float* z, float*
             case Op::SmoothStep: { auto a = get(in.a, 0); auto b = get(in.b, 1); auto c = get(in.c, 2);
                 for (int i = 0; i < n; ++i) d[i] = smoothstepf(a[i], b[i], c[i]);
                 break; }
+            case Op::Hypot: { auto a = get(in.a, 0); auto b = get(in.b, 1);
+                for (int i = 0; i < n; ++i) d[i] = std::sqrt(a[i] * a[i] + b[i] * b[i]);
+                break; }
             case Op::Transform: {
                 const float* f = &prog_.params[size_t(in.ival)];
                 const float* px = R + size_t(in.a.reg) * kBatch;
@@ -286,6 +307,18 @@ void Evaluator::evalBatch(const float* x, const float* y, const float* z, float*
                 const float* px = R + size_t(in.a.reg) * kBatch;
                 for (int i = 0; i < n; ++i)
                     d[i] = f->sample({px[i], px[i + kBatch], px[i + 2 * kBatch]});
+                break;
+            }
+            case Op::Beams: {
+                const BeamSet* bs = ctx_.beams[size_t(in.ival)];
+                const float* px = R + size_t(in.a.reg) * kBatch;
+                for (int i = 0; i < n; ++i) d[i] = bs->distance({px[i], px[i + kBatch], px[i + 2 * kBatch]});
+                break;
+            }
+            case Op::VoronoiWall: {
+                const SeedSet* ss = ctx_.seeds[size_t(in.ival)];
+                const float* px = R + size_t(in.a.reg) * kBatch;
+                for (int i = 0; i < n; ++i) d[i] = ss->wallDistance({px[i], px[i + kBatch], px[i + 2 * kBatch]});
                 break;
             }
             case Op::Tpms: {

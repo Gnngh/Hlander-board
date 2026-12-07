@@ -44,6 +44,12 @@ Run options:
   --shift X,Y,Z             shift the lattice origin (mm)
   --grade SRC:NEAR:FAR:DIST grade wall thickness from NEAR to FAR over DIST mm,
                             SRC = skin (depth below the surface) or paint
+  --cell-grade SRC:NEAR:FAR:DIST
+                            stochastic lattices: cell size NEAR at the source growing to
+                            FAR over DIST mm (e.g. paint:2:6:15 = dense at a painted sole)
+  --close-beams             voronoi in lattice mode: beams along the surface join the cut
+                            beam ends (no dangling strut ends)
+  --seed N                  random seed for stochastic lattices (default 1)
 Print orientation (the app's build-direction arrow):
   --build-dir X,Y,Z         "up" on the printer, away from the plate (default 0,0,1)
   --support-free            make the lattice print without supports in that direction
@@ -168,6 +174,9 @@ int cmdLattices(int argc, char** argv) {
         std::string sf;
         if (li.family == LatticeFamily::Tpms) {
             sf = "via guard (thickens flat patches)";
+        } else if (li.family == LatticeFamily::Stochastic) {
+            sf = li.type == LatticeType::Delaunay ? "YES  steep random edges only"
+                                                  : "via guard (gussets under flat parts)";
         } else {
             auto beams = strutCell(li.type);
             SupportFreeResult r = makeSupportFree(beams, limit + 5);
@@ -180,7 +189,8 @@ int cmdLattices(int argc, char** argv) {
             if (sf.size() > 34) sf = sf.substr(0, 31) + "...";
         }
         std::printf("%-15s %-22s %-6s %-34s %s\n", li.id, li.name,
-                    li.family == LatticeFamily::Tpms ? "TPMS" : "strut", sf.c_str(), li.look);
+                    li.family == LatticeFamily::Tpms ? "TPMS" : (li.family == LatticeFamily::Strut ? "strut" : "random"),
+                    sf.c_str(), li.look);
     }
     return 0;
 }
@@ -217,20 +227,24 @@ int cmdRun(int argc, char** argv) {
         else if (a == "--blend") r.blend = toFloat(next(), "--blend");
         else if (a == "--rotate") r.rotationDeg = toVec(next(), "--rotate");
         else if (a == "--shift") r.offset = toVec(next(), "--shift");
-        else if (a == "--grade") {
+        else if (a == "--grade" || a == "--cell-grade") {
             std::string v = next();
             std::vector<std::string> p;
             std::string cur;
             std::istringstream s(v);
             while (std::getline(s, cur, ':')) p.push_back(cur);
-            if (p.size() != 4) die("--grade expects SRC:NEAR:FAR:DIST");
-            if (p[0] == "skin") r.ramp.source = WallRamp::Source::Skin;
-            else if (p[0] == "paint") r.ramp.source = WallRamp::Source::Paint;
-            else die("--grade source must be skin or paint");
-            r.ramp.nearWall = toFloat(p[1], "--grade near");
-            r.ramp.farWall = toFloat(p[2], "--grade far");
-            r.ramp.distance = toFloat(p[3], "--grade distance");
+            if (p.size() != 4) die(a + " expects SRC:NEAR:FAR:DIST");
+            WallRamp::Source src = WallRamp::Source::None;
+            if (p[0] == "skin") src = WallRamp::Source::Skin;
+            else if (p[0] == "paint") src = WallRamp::Source::Paint;
+            else die(a + " source must be skin or paint");
+            const float nearV = toFloat(p[1], (a + " near").c_str()), farV = toFloat(p[2], (a + " far").c_str());
+            const float dist = toFloat(p[3], (a + " distance").c_str());
+            if (a == "--grade") r.ramp = {src, nearV, farV, dist};
+            else r.cellRamp = {src, nearV, farV, dist};
         }
+        else if (a == "--close-beams") r.closeBeams = true;
+        else if (a == "--seed") r.randomSeed = uint32_t(toFloat(next(), "--seed"));
         else if (a == "--paint") {
             PaintRule rule;
             std::string err;
@@ -296,10 +310,12 @@ int cmdRun(int argc, char** argv) {
                 rep.partCheck.triangles, rep.partCheck.watertight() ? "" : ", NOT watertight");
     std::printf("Process   %s\n", rep.resolved.preset.name);
     const bool strut = rep.resolved.info.family == LatticeFamily::Strut;
+    const bool tpms = rep.resolved.info.family == LatticeFamily::Tpms;
+    const bool beamLike = strut || (!tpms && rc.lattice != LatticeType::VoronoiCells);
     std::printf("Design    %s, %s%s, cell %.2f mm, %s %.2f mm, shell %.2f mm, blend %.2f mm\n",
                 designModeName(rc.mode), rep.resolved.info.name,
-                strut ? "" : (rc.form == LatticeForm::Sheet ? " sheet" : " network"), rc.cell,
-                strut ? "beam" : "wall", rc.wall, rc.shell, rc.blend);
+                !tpms ? "" : (rc.form == LatticeForm::Sheet ? " sheet" : " network"), rc.cell,
+                beamLike ? "beam" : "wall", rc.wall, rc.shell, rc.blend);
     const Vec3 bd = rep.resolved.buildDir;
     std::printf("Build     up = (%.2f, %.2f, %.2f)", bd.x, bd.y, bd.z);
     if (rep.resolved.overhangDeg > 0) std::printf(", overhang limit %.0f deg", rep.resolved.overhangDeg);
@@ -321,6 +337,12 @@ int cmdRun(int argc, char** argv) {
                     rep.paint.area, rep.paint.normal.x, rep.paint.normal.y, rep.paint.normal.z,
                     rc.alignToPaint ? ", lattice aligned" : "",
                     rc.solidPad > 0 ? (", solid pad " + std::to_string(rc.solidPad).substr(0, 4) + " mm").c_str() : "");
+    if (rc.cellRamp.source != WallRamp::Source::None)
+        std::printf("Cells     %.2f -> %.2f mm over %.1f mm from %s\n", rc.cellRamp.nearCell, rc.cellRamp.farCell,
+                    rc.cellRamp.distance, rc.cellRamp.source == WallRamp::Source::Skin ? "skin" : "painted surface");
+    if (rep.seeds)
+        std::printf("Random    %zu seeds, %zu beams%s (%.1f s)\n", rep.seeds, rep.beams,
+                    rc.closeBeams && rc.lattice == LatticeType::Voronoi ? " (incl. closing beams along the surface)" : "", rep.secondsLattice);
     std::printf("Grid      %.3f mm (part field %.3f mm)\n", rc.voxel, rc.partVoxel);
     if (opt.dryRun) {
         std::printf("Estimate  ~%s triangles (~%.0f MB STL)\n", human(rep.estimatedTriangles).c_str(),

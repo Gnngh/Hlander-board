@@ -99,6 +99,15 @@ Vec3 closestPointOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const V
 }
 
 ClosestHit Bvh::closest(const Vec3& p, float maxDist2) const {
+    return closestImpl(p, maxDist2, [](uint32_t) { return true; });
+}
+
+ClosestHit Bvh::closestIf(const Vec3& p, float maxDist2, const std::function<bool(uint32_t)>& accept) const {
+    return closestImpl(p, maxDist2, accept);
+}
+
+template <class Accept>
+ClosestHit Bvh::closestImpl(const Vec3& p, float maxDist2, const Accept& accept) const {
     ClosestHit best;
     best.dist2 = maxDist2;
     if (nodes_.empty()) return best;
@@ -110,6 +119,7 @@ ClosestHit Bvh::closest(const Vec3& p, float maxDist2) const {
         if (n.box.distance2(p) > best.dist2) continue;
         if (n.count > 0) {
             for (uint32_t i = n.a; i < n.a + n.count; ++i) {
+                if (!accept(tris_[i])) continue;
                 const auto& t = mesh_->tris[tris_[i]];
                 Vec3 q = closestPointOnTriangle(p, mesh_->verts[t[0]], mesh_->verts[t[1]],
                                                 mesh_->verts[t[2]]);

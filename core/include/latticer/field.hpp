@@ -17,6 +17,9 @@
 
 namespace lat {
 
+class BeamSet;
+class SeedSet;
+
 enum class Op : uint8_t {
     // dst = f(a, b, c)
     Copy, Add, Sub, Mul, Div, Min, Max, Abs, Neg,
@@ -25,6 +28,7 @@ enum class Op : uint8_t {
     Clamp,       // clamp(a, b, c)
     Lerp,        // a + (b - a) * c
     SmoothStep,  // smoothstep(a, b, c)  (edges a, b; value c)
+    Hypot,       // sqrt(a^2 + b^2)
     // Geometry
     Transform,   // dst..dst+2 = frame.toLocal(a..a+2); frame from params[ival]
     PartDist,    // dst = part distance field at (a..a+2)
@@ -32,6 +36,8 @@ enum class Op : uint8_t {
     Tpms,        // dst = TPMS distance estimate at (a..a+2), cell size b; type = ival
     Struts,      // dst = periodic beam lattice at (a..a+2), cell size b, beam radius c;
                  //       beams/stretch/fillet in params[ival..]
+    Beams,       // dst = distance to beam set #ival (explicit beam graph) at (a..a+2)
+    VoronoiWall, // dst = distance to the nearest Voronoi wall of seed set #ival at (a..a+2)
 };
 
 enum class TpmsType : uint8_t { Gyroid, Diamond, SchwarzP, Neovius };
@@ -66,6 +72,8 @@ struct Program {
 struct FieldContext {
     const DistanceField* part = nullptr;
     std::vector<const DistanceField*> paint;  // painted regions, indexed by PaintDist.ival
+    std::vector<const BeamSet*> beams;        // beam graphs, indexed by Beams.ival
+    std::vector<const SeedSet*> seeds;        // seed sets, indexed by VoronoiWall.ival
 };
 
 // Builds programs with an expression-style API.
@@ -89,6 +97,7 @@ public:
     Arg clamp(Arg v, Arg lo, Arg hi) { return emit(Op::Clamp, v, lo, hi); }
     Arg lerp(Arg a, Arg b, Arg t) { return emit(Op::Lerp, a, b, t); }
     Arg smoothstep(Arg e0, Arg e1, Arg x) { return emit(Op::SmoothStep, e0, e1, x); }
+    Arg hypot(Arg a, Arg b) { return emit(Op::Hypot, a, b); }
 
     // Boolean helpers on distance fields.
     Arg unite(Arg a, Arg b, float blend = 0) { return blend > 0 ? smin(a, b, k(blend)) : min(a, b); }
@@ -104,6 +113,8 @@ public:
     // `fillet` is the node fillet radius as a fraction of the beam radius.
     Arg struts(const P3& p, const std::vector<Vec3>& beams, float zStretch, float fillet,
                Arg cellSize, Arg radius);
+    Arg beams(const P3& p, int index);
+    Arg voronoiWall(const P3& p, int index);
 
     Program finish(Arg out);
 

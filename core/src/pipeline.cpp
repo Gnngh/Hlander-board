@@ -33,7 +33,11 @@ double estimateTriangles(const ResolvedRecipe& rr, double partVolume, double par
             innerVol = std::max(0.0, partVolume - partArea * r.shell);
             area *= 2;  // inner face of the skin
         }
-        if (rr.info.family == LatticeFamily::Strut) {
+        if (rr.info.family == LatticeFamily::Stochastic) {
+            const double s = 0.5 * (rr.minCell + rr.maxCell);
+            if (r.lattice == LatticeType::VoronoiCells) area += innerVol * 2 * 2.9 / s;
+            else area += innerVol * (r.lattice == LatticeType::Delaunay ? 10.0 : 5.8) / (s * s) * kPi * r.wall;
+        } else if (rr.info.family == LatticeFamily::Strut) {
             const double len = strutLengthPerCell(rr.beams, rr.zStretch) * r.cell;  // per cell
             const double cellVol = double(r.cell) * r.cell * r.cell * rr.zStretch;
             area += innerVol * len * kPi * r.wall / cellVol;
@@ -80,7 +84,7 @@ PipelineReport runPipeline(const TriMesh& part, const std::vector<uint32_t>& pai
     bvh.build(part);
 
     // Part distance field: the band must cover the skin, the blend and a little margin.
-    const bool skinRamp = r.ramp.source == WallRamp::Source::Skin;
+    const bool skinRamp = r.ramp.source == WallRamp::Source::Skin || r.cellRamp.source == WallRamp::Source::Skin;
     const float diag = rep.partBounds.diagonal();
     DistanceFieldParams pp;
     pp.voxel = r.partVoxel;
@@ -111,7 +115,8 @@ PipelineReport runPipeline(const TriMesh& part, const std::vector<uint32_t>& pai
         qp.voxel = r.partVoxel;
         qp.band = r.solidPad + r.blend + 3 * r.partVoxel;
         qp.isSigned = false;
-        const bool paintRamp = r.ramp.source == WallRamp::Source::Paint;
+        const bool paintRamp =
+            r.ramp.source == WallRamp::Source::Paint || r.cellRamp.source == WallRamp::Source::Paint;
         qp.coarseVoxel = paintRamp ? std::max(diag / 128.0f, r.partVoxel * 4) : 0.0f;
         qp.domain = pp.domain;
         qp.threads = opt.threads;
@@ -123,11 +128,27 @@ PipelineReport runPipeline(const TriMesh& part, const std::vector<uint32_t>& pai
     rep.fieldMemoryBytes = partField.memoryBytes() + paintField.memoryBytes();
     rep.secondsFields = secondsSince(t0);
 
+    StochasticLattice stochastic;
+    const bool isStochastic = rep.resolved.info.family == LatticeFamily::Stochastic && r.mode != DesignMode::Solid;
+    if (isStochastic) {
+        const auto ts = std::chrono::steady_clock::now();
+        if (progress) progress("seeds + Voronoi", 0.0);
+        buildStochastic(rep.resolved, rep.partBounds, bvh, partField, usePaint ? &paintField : nullptr, opt.threads,
+                        stochastic);
+        if (progress) progress("seeds + Voronoi", 1.0);
+        rep.seeds = stochastic.interiorSeeds;
+        rep.beams = stochastic.beams.size();
+        rep.fieldMemoryBytes += stochastic.memoryBytes();
+        rep.secondsLattice = secondsSince(ts);
+    }
+
     const Program prog = buildProgram(rep.resolved, rep.partBounds, usePaint ? &paintFrame : nullptr);
     rep.program = prog.disassemble();
     FieldContext ctx;
     ctx.part = &partField;
     if (usePaint) ctx.paint.push_back(&paintField);
+    ctx.beams.push_back(&stochastic.beams);
+    ctx.seeds.push_back(&stochastic.walls);
 
     MeshParams mp;
     mp.voxel = r.voxel;
@@ -226,6 +247,9 @@ std::string reportToJson(const PipelineReport& r) {
     o << "  \"residual_exterior_mm2\": " << r.support.residualExterior << ",\n";
     o << "  \"guard_volume_mm3\": " << r.support.addedVolume << ",\n";
     o << "  \"guard_mass_g\": " << r.guardMass << ",\n";
+    o << "  \"seeds\": " << r.seeds << ",\n";
+    o << "  \"beams\": " << r.beams << ",\n";
+    o << "  \"seconds_lattice\": " << r.secondsLattice << ",\n";
     o << "  \"form\": \"" << (rc.form == LatticeForm::Sheet ? "sheet" : "network") << "\",\n";
     o << "  \"cell_mm\": " << rc.cell << ",\n";
     o << "  \"wall_mm\": " << rc.wall << ",\n";

@@ -9,13 +9,16 @@
 
 namespace lat {
 
-enum class LatticeFamily : uint8_t { Tpms, Strut };
+// Stochastic: random seeds (Voronoi foam, Delaunay struts, Voronoi cell walls).
+enum class LatticeFamily : uint8_t { Tpms, Strut, Stochastic };
 
 enum class LatticeType : uint8_t {
     // TPMS (sheet / network)
     Gyroid, Diamond, SchwarzP, Neovius,
     // Strut (beam) unit cells
     Cubic, Bcc, Bccz, Fcc, Fccz, Octet, DiamondStrut, Kelvin, RhombicDodeca, Octahedron,
+    // Stochastic (seeded)
+    Voronoi, Delaunay, VoronoiCells,
     Count
 };
 
