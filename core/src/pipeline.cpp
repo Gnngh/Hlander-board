@@ -138,6 +138,9 @@ PipelineReport runPipeline(const TriMesh& part, const std::vector<uint32_t>& pai
         if (progress) progress("seeds + Voronoi", 1.0);
         rep.seeds = stochastic.interiorSeeds;
         rep.beams = stochastic.beams.size();
+        rep.closingBeams = stochastic.closingBeams;
+        rep.traceJunctions = stochastic.traceJunctions;
+        rep.creaseCurves = stochastic.creaseCurves;
         rep.arches = stochastic.arches;
         rep.supportStruts = stochastic.supportStruts;
         rep.unsupportedNodes = stochastic.unsupportedNodes;
@@ -251,6 +254,9 @@ std::string reportToJson(const PipelineReport& r) {
     o << "  \"guard_volume_mm3\": " << r.support.addedVolume << ",\n";
     o << "  \"guard_mass_g\": " << r.guardMass << ",\n";
     o << "  \"seeds\": " << r.seeds << ",\n";
+    o << "  \"closing_beams\": " << r.closingBeams << ",\n";
+    o << "  \"trace_junctions\": " << r.traceJunctions << ",\n";
+    o << "  \"crease_borders\": " << r.creaseCurves << ",\n";
     o << "  \"arches\": " << r.arches << ",\n";
     o << "  \"support_struts\": " << r.supportStruts << ",\n";
     o << "  \"unsupported_nodes\": " << r.unsupportedNodes << ",\n";

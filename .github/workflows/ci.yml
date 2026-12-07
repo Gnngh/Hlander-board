@@ -31,8 +31,11 @@ jobs:
           ./build/cli/latticer run bracket.stl -o vor.stl --preset PA12 --mode lattice --lattice voronoi \
             --cell 5 --wall 1.0 --paint seed:20,0,12 --cell-grade paint:3.5:7:12 --close-beams \
             --res 0.25 --quiet | tee vor.txt
-          grep -q "closing beams along the surface" vor.txt
+          grep -q "closing beams trace the cells on the surface" vor.txt
           ./build/cli/latticer info vor.stl | grep -q "watertight     yes"
+          ./build/cli/latticer render vor.stl -o vor.png --size 320 --az 30 --el 25 | tee render.txt
+          grep -q "occlusion radius" render.txt
+          head -c 8 vor.png | od -An -c | grep -q "P   N   G"
           ./build/cli/latticer gen box 20 -o box20.stl
           ./build/cli/latticer run box20.stl -o vsf.stl --mode lattice --lattice voronoi --cell 5 --wall 0.8 \
             --support-free --res 0.2 --quiet | tee vsf.txt

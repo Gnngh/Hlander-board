@@ -255,12 +255,11 @@ void buildStochastic(const ResolvedRecipe& rr, const Box3& partBounds, const Bvh
         return Vec3{l.x, l.y, l.z / zs};
     };
     auto fromQ = [&](const Vec3& q) { return unrotate({q.x, q.y, q.z * zs}); };
-    // A plane's normal maps to Q space as S R n (S = diag(1, 1, zs)), and back as R^T S^-1 n.
+    // A plane's normal maps to Q space as S R n (S = diag(1, 1, zs)).
     auto normalToQ = [&](const Vec3& n) {
         const Vec3 l = rotate(n);
         return normalize(Vec3{l.x, l.y, l.z * zs});
     };
-    auto normalFromQ = [&](const Vec3& n) { return normalize(unrotate({n.x, n.y, n.z / zs})); };
 
     // Seeds fill the part; seeds near the surface are then mirrored across it, so the cells
     // end exactly on the surface (beams end on it, closing beams trace the cell pattern on it).
@@ -286,6 +285,7 @@ void buildStochastic(const ResolvedRecipe& rr, const Box3& partBounds, const Bvh
     // plate), so its cell ends on every face it could reach.
     MirrorInfo mirror;
     std::vector<PlateAxis> plates;
+    const bool traceSurface = r.lattice == LatticeType::Voronoi && r.closeBeams;
     {
         struct Plane {
             Vec3 foot, n;  // a point on the face and its outward unit normal
@@ -342,13 +342,28 @@ void buildStochastic(const ResolvedRecipe& rr, const Box3& partBounds, const Bvh
         std::vector<float> wallHalf(n, 0);
         parallelFor(n, threads, [&](size_t i, int) {
             const Vec3 s = out.seeds[i];
+            auto thin = [&](int a, int b) {
+                const Plane& pa = planes[i][size_t(a)];
+                const Plane& pb = planes[i][size_t(b)];
+                return dot(pa.n, pb.n) <= -0.8f && dot(pa.foot - s, pa.n) + dot(pb.foot - s, pb.n) < cellAt(s);
+            };
+            // Thin across two directions (a rod: a stiletto, a strut of the part): flattening
+            // would line its seeds up on the axis, leaving only rings around it. Left as is.
+            for (int a = 0; a < nplanes[i]; ++a)
+                for (int b = a + 1; b < nplanes[i]; ++b) {
+                    if (!thin(a, b)) continue;
+                    for (int c = 0; c < nplanes[i]; ++c)
+                        for (int d = c + 1; d < nplanes[i]; ++d)
+                            if (c != a && c != b && d != a && d != b && thin(c, d) &&
+                                std::fabs(dot(planes[i][size_t(c)].n, planes[i][size_t(a)].n)) < 0.5f)
+                                return;
+                }
             for (int a = 0; a < nplanes[i]; ++a)
                 for (int b = a + 1; b < nplanes[i]; ++b) {
                     const Plane& pa = planes[i][size_t(a)];
                     const Plane& pb = planes[i][size_t(b)];
-                    if (dot(pa.n, pb.n) > -0.8f) continue;
+                    if (!thin(a, b)) continue;
                     const float da = dot(pa.foot - s, pa.n), db = dot(pb.foot - s, pb.n);
-                    if (da + db >= cellAt(s)) continue;
                     out.seeds[i] = s + pa.n * (0.5f * (da - db));
                     flat[i] = 1;
                     wallNormal[i] = normalize(pa.n - pb.n);
@@ -427,8 +442,10 @@ void buildStochastic(const ResolvedRecipe& rr, const Box3& partBounds, const Bvh
             }
         }
         // Mirrors are reflections in Q space (where the diagram is computed), so that the
-        // bisector of a seed and its mirror is the face plane there too.
-        for (size_t i = 0; i < n; ++i) {
+        // bisector of a seed and its mirror is the face plane there too. Not with closing beams:
+        // there the pattern is traced on the surface itself, and the cut edges must run on to
+        // meet it.
+        for (size_t i = 0; i < n && !traceSurface; ++i) {
             const Vec3 s = toQ(out.seeds[i]);
             for (int a = 0; a < nplanes[i]; ++a) {
                 const Plane& pl = planes[i][size_t(a)];
@@ -465,17 +482,40 @@ void buildStochastic(const ResolvedRecipe& rr, const Box3& partBounds, const Bvh
                 edges.push_back({a, b, a, b, 0.5f * wallAt(a), 0.5f * wallAt(b), false});
             }
             if (r.closeBeams) {
-                // The cell pattern traced on the surface, as beams lying just under it: they
-                // join the ends of the beams the surface cuts ("closing open beams").
-                for (const auto& e : vd.surfaceEdges) {
-                    const Vec3 a = fromQ(e.a), b = fromQ(e.b);
-                    const Vec3 n1 = normalFromQ(e.n1), n2 = normalFromQ(e.n2);
-                    const Vec3 inward = (n1 + n2) * (1.0f / std::max(0.2f, 1.0f + dot(n1, n2)));
-                    const float ra = 0.5f * wallAt(a), rb = 0.5f * wallAt(b);
-                    const Vec3 ba = a + inward * ra, bb = b + inward * rb;
-                    if (length(bb - ba) > 1e-4f) edges.push_back({ba, bb, a, b, ra, rb, true});
+                // The cell pattern traced on the surface (where the nearest seed changes), as
+                // beams lying just under it: the edges the surface cuts end on its junctions.
+                const float minWall = r.ramp.source == WallRamp::Source::None
+                                          ? r.wall
+                                          : std::min({r.wall, r.ramp.nearWall, r.ramp.farWall});
+                SurfaceTraceParams tp;
+                tp.maxEdge = 0.3f * rr.minCell;
+                tp.simplify = std::max(0.01f, 0.08f * minWall);
+                tp.metric = toQ;
+                tp.creaseDeg = r.creaseDeg;
+                tp.creaseMinLength = rr.minCell;
+                tp.creaseSimplify = 0.5f * minWall;
+                const std::vector<Vec3> interiorQ(seedsQ.begin(), seedsQ.begin() + ptrdiff_t(out.interiorSeeds));
+                const SurfaceTrace trace = traceVoronoiOnSurface(partBvh.mesh(), interiorQ, tp, threads);
+                size_t closing = 0;
+                std::vector<const TraceCurve*> curves;
+                for (const TraceCurve& c : trace.curves) curves.push_back(&c);
+                for (const TraceCurve& c : trace.creases) curves.push_back(&c);
+                for (const TraceCurve* cp : curves) {
+                    const TraceCurve& c = *cp;
+                    const size_t m = c.points.size();
+                    for (size_t k = 0; k + 1 < m + (c.closed ? 1 : 0); ++k) {
+                        const size_t k1 = (k + 1) % m;
+                        const Vec3 a = c.points[k], b = c.points[k1];
+                        const float ra = 0.5f * wallAt(a), rb = 0.5f * wallAt(b);
+                        const Vec3 ba = a - c.normals[k] * ra, bb = b - c.normals[k1] * rb;
+                        if (length(bb - ba) < 1e-4f) continue;
+                        edges.push_back({ba, bb, a, b, ra, rb, true});
+                        ++closing;
+                    }
                 }
-                out.closingBeams = vd.surfaceEdges.size();
+                out.closingBeams = closing;
+                out.traceJunctions = trace.junctions;
+                out.creaseCurves = trace.creases.size();
             }
             if (supportFree) {
                 SelfSupportParams ss;

@@ -69,6 +69,7 @@ struct Recipe {
     WallRamp ramp;
     CellRamp cellRamp;         // stochastic lattices
     bool closeBeams = false;   // voronoi, exposed mode: beams along the surface join cut beams
+    float creaseDeg = 30;      // with closeBeams: also along the part's sharp edges (0 = not)
     uint32_t randomSeed = 1;   // stochastic lattices
 
     // Painted-region effects (need a non-empty painted region).

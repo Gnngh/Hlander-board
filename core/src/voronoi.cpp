@@ -5,6 +5,7 @@
 #include <limits>
 #include <random>
 #include <stdexcept>
+#include <unordered_map>
 
 #include "latticer/parallel.hpp"
 
@@ -56,10 +57,24 @@ public:
     }
     // Distance to the nearest point (inf if none).
     float nearest(const Vec3& p) const {
-        float best2 = std::numeric_limits<float>::max();
+        float best2;
+        nearestIndex(p, best2);
+        return std::sqrt(best2);
+    }
+    // Index of the nearest point (-1 if none) and its squared distance.
+    int64_t nearestIndex(const Vec3& p, float& best2) const {
+        best2 = std::numeric_limits<float>::max();
+        int64_t best = -1;
         const int ci[3] = {std::clamp(int(std::floor((p.x - origin_.x) * inv_)), 0, dims_[0] - 1),
                            std::clamp(int(std::floor((p.y - origin_.y) * inv_)), 0, dims_[1] - 1),
                            std::clamp(int(std::floor((p.z - origin_.z) * inv_)), 0, dims_[2] - 1)};
+        // A query outside the grid is this far from its clamped cell already.
+        float outside2 = 0;
+        for (int a = 0; a < 3; ++a) {
+            const float lo = origin_[a] + float(ci[a]) * cell_, hi = lo + cell_;
+            const float d = p[a] < lo ? lo - p[a] : (p[a] > hi ? p[a] - hi : 0.0f);
+            outside2 += d * d;
+        }
         const int maxRing = std::max({dims_[0], dims_[1], dims_[2]});
         for (int ring = 0; ring <= maxRing; ++ring) {
             for (int k = ci[2] - ring; k <= ci[2] + ring; ++k)
@@ -68,13 +83,18 @@ public:
                         if (std::max({std::abs(i - ci[0]), std::abs(j - ci[1]), std::abs(k - ci[2])}) != ring) continue;
                         if (i < 0 || j < 0 || k < 0 || i >= dims_[0] || j >= dims_[1] || k >= dims_[2]) continue;
                         const size_t c = (size_t(k) * dims_[1] + j) * dims_[0] + i;
-                        for (uint32_t n = start_[c]; n < start_[c + 1]; ++n)
-                            best2 = std::min(best2, length2((*pts_)[index_[n]] - p));
+                        for (uint32_t n = start_[c]; n < start_[c + 1]; ++n) {
+                            const float d2 = length2((*pts_)[index_[n]] - p);
+                            if (d2 < best2 || (d2 == best2 && int64_t(index_[n]) < best)) {
+                                best2 = d2;
+                                best = int64_t(index_[n]);
+                            }
+                        }
                     }
             const float reached = ring * cell_;
-            if (best2 < std::numeric_limits<float>::max() && best2 <= reached * reached) break;
+            if (best >= 0 && best2 <= reached * reached + outside2) break;
         }
-        return std::sqrt(best2);
+        return best;
     }
     float cell() const { return cell_; }
 
@@ -360,6 +380,23 @@ std::vector<Vec3> poissonSeeds(const SeedParams& sp) {
                     }
                     break;
                 }
+    // Coverage: growth stalls in features thinner than a cell (a stiletto, a rib: few
+    // candidates land inside), leaving a stretch that one far-away cell covers, so no beam
+    // crosses it and the lattice falls apart there. Probe a fine jittered grid and start a
+    // seed wherever there is still room.
+    const float pstep = std::max(0.5f * rmin, float(std::cbrt(double(size.x) * size.y * size.z / 2e7)));
+    for (int a = 0; a < 3; ++a) cd[a] = std::max(1, int(std::ceil(size[a] / pstep)));
+    for (int k = 0; k < cd[2]; ++k)
+        for (int j = 0; j < cd[1]; ++j)
+            for (int i = 0; i < cd[0] && pts.size() < sp.maxSeeds; ++i) {
+                const Vec3 p = D.lo + Vec3{(i + uni(rng)) * pstep, (j + uni(rng)) * pstep, (k + uni(rng)) * pstep};
+                if (!inside(p) || (sp.keep && !sp.keep(p))) continue;
+                const float rp = radius(p);
+                if (!free(p, rp)) continue;
+                add(p, rp);
+                active.push_back(uint32_t(pts.size() - 1));
+                grow();
+            }
     return pts;
 }
 
@@ -731,6 +768,303 @@ float SeedSet::wallDistance(const Vec3& p) const {
 size_t SeedSet::memoryBytes() const {
     return seeds_.size() * sizeof(Vec3) + plates_.size() * sizeof(PlateAxis) +
            (start_.size() + index_.size()) * sizeof(uint32_t);
+}
+
+// ---- Voronoi traced on a surface -----------------------------------------------------------
+
+namespace {
+
+constexpr uint32_t kNone = 0xffffffffu;
+
+uint64_t edgeKey(uint32_t a, uint32_t b) {
+    if (a > b) std::swap(a, b);
+    return (uint64_t(a) << 32) | b;
+}
+
+// Splits every edge longer than maxEdge at its midpoint (shared by both triangles, so the
+// result has no T-junctions) until none is left; winding is kept.
+void refine(std::vector<Vec3>& V, std::vector<std::array<uint32_t, 3>>& T, float maxEdge) {
+    const float h2 = maxEdge * maxEdge;
+    for (int pass = 0; pass < 16; ++pass) {
+        std::vector<uint64_t> longEdges;
+        for (const auto& t : T)
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t a = t[size_t(k)], b = t[size_t((k + 1) % 3)];
+                if (length2(V[a] - V[b]) > h2) longEdges.push_back(edgeKey(a, b));
+            }
+        if (longEdges.empty()) return;
+        std::sort(longEdges.begin(), longEdges.end());
+        longEdges.erase(std::unique(longEdges.begin(), longEdges.end()), longEdges.end());
+        std::unordered_map<uint64_t, uint32_t> mid;
+        mid.reserve(longEdges.size() * 2);
+        for (uint64_t k : longEdges) {
+            const uint32_t a = uint32_t(k >> 32), b = uint32_t(k & 0xffffffffu);
+            mid.emplace(k, uint32_t(V.size()));
+            V.push_back((V[a] + V[b]) * 0.5f);
+        }
+        std::vector<std::array<uint32_t, 3>> out;
+        out.reserve(T.size() * 2);
+        for (const auto& t : T) {
+            uint32_t m[3];
+            int ns = 0;
+            for (int k = 0; k < 3; ++k) {
+                const auto it = mid.find(edgeKey(t[size_t(k)], t[size_t((k + 1) % 3)]));
+                m[k] = it == mid.end() ? kNone : it->second;
+                ns += m[k] != kNone;
+            }
+            if (ns == 0) {
+                out.push_back(t);
+            } else if (ns == 3) {
+                out.push_back({t[0], m[0], m[2]});
+                out.push_back({m[0], t[1], m[1]});
+                out.push_back({m[2], m[1], t[2]});
+                out.push_back({m[0], m[1], m[2]});
+            } else if (ns == 1) {
+                int k = 0;
+                while (m[k] == kNone) ++k;
+                const uint32_t a = t[size_t(k)], b = t[size_t((k + 1) % 3)], c = t[size_t((k + 2) % 3)];
+                out.push_back({a, m[k], c});
+                out.push_back({m[k], b, c});
+            } else {
+                int k = 0;  // the edge that is not split: (a, b)
+                while (m[k] != kNone) ++k;
+                const uint32_t a = t[size_t(k)], b = t[size_t((k + 1) % 3)], c = t[size_t((k + 2) % 3)];
+                const uint32_t mbc = m[(k + 1) % 3], mca = m[(k + 2) % 3];
+                out.push_back({a, b, mbc});
+                out.push_back({a, mbc, mca});
+                out.push_back({mca, mbc, c});
+            }
+        }
+        T.swap(out);
+    }
+}
+
+// Douglas-Peucker: indices of the points kept (endpoints always).
+void simplifyRange(const std::vector<Vec3>& p, size_t i, size_t j, float tol2, std::vector<uint8_t>& keep) {
+    if (j <= i + 1) return;
+    const Vec3 a = p[i], d = p[j] - p[i];
+    const float l2 = length2(d);
+    float worst = -1;
+    size_t at = i;
+    for (size_t k = i + 1; k < j; ++k) {
+        const Vec3 v = p[k] - a;
+        const float t = l2 > 0 ? clampf(dot(v, d) / l2, 0, 1) : 0;
+        const float e = length2(v - d * t);
+        if (e > worst) worst = e, at = k;
+    }
+    if (worst <= tol2) return;
+    keep[at] = 1;
+    simplifyRange(p, i, at, tol2, keep);
+    simplifyRange(p, at, j, tol2, keep);
+}
+
+}  // namespace
+
+SurfaceTrace traceVoronoiOnSurface(const TriMesh& mesh, const std::vector<Vec3>& seeds,
+                                   const SurfaceTraceParams& tp, int threads) {
+    SurfaceTrace out;
+    if (seeds.size() < 2 || mesh.tris.empty()) return out;
+    std::vector<Vec3> V = mesh.verts;
+    std::vector<std::array<uint32_t, 3>> T = mesh.tris;
+    refine(V, T, std::max(1e-3f, tp.maxEdge));
+    out.refinedTriangles = T.size();
+    const size_t nv = V.size();
+
+    // Outward vertex normals (area weighted) and positions in the metric space.
+    std::vector<Vec3> N(nv, Vec3{0, 0, 0});
+    for (const auto& t : T) {
+        const Vec3 an = cross(V[t[1]] - V[t[0]], V[t[2]] - V[t[0]]);
+        for (uint32_t v : t) N[v] += an;
+    }
+    std::vector<Vec3> Q(nv);
+    parallelFor(nv, threads, [&](size_t i, int) {
+        N[i] = normalize(N[i]);
+        Q[i] = tp.metric ? tp.metric(V[i]) : V[i];
+    });
+
+    // Nearest seed of every vertex.
+    Box3 b(Q[0], Q[0]);
+    for (const auto& q : Q) b.expand(q);
+    for (const auto& s : seeds) b.expand(s);
+    const Vec3 sz = b.size();
+    const float cell = std::max(1e-3f, float(std::cbrt(std::max(1e-9, double(sz.x) * sz.y * sz.z / double(seeds.size())))));
+    PointGrid grid;
+    grid.build(seeds, b, cell);
+    std::vector<uint32_t> label(nv);
+    parallelFor(nv, threads, [&](size_t i, int) {
+        float d2;
+        label[i] = uint32_t(grid.nearestIndex(Q[i], d2));
+    });
+
+    // Trace points: one per mesh edge whose ends belong to different seeds (where the two
+    // seeds are equally near), one per triangle with three different seeds (the junction).
+    std::vector<Vec3> P, PN;
+    std::unordered_map<uint64_t, uint32_t> edgePoint;
+    auto pointOnEdge = [&](uint32_t u, uint32_t v) {
+        const uint64_t key = edgeKey(u, v);
+        const auto it = edgePoint.find(key);
+        if (it != edgePoint.end()) return it->second;
+        if (u > v) std::swap(u, v);  // the same point from both triangles
+        const Vec3 sa = seeds[label[u]], sb = seeds[label[v]];
+        const float f0 = length2(Q[u] - sa) - length2(Q[u] - sb);
+        const float f1 = length2(Q[v] - sa) - length2(Q[v] - sb);
+        const float t = f0 == f1 ? 0.5f : clampf(f0 / (f0 - f1), 0, 1);
+        const uint32_t id = uint32_t(P.size());
+        P.push_back(V[u] + (V[v] - V[u]) * t);
+        PN.push_back(normalize(N[u] * (1 - t) + N[v] * t));
+        edgePoint.emplace(key, id);
+        return id;
+    };
+    std::vector<std::array<uint32_t, 2>> seg;
+    for (const auto& t : T) {
+        const uint32_t l0 = label[t[0]], l1 = label[t[1]], l2 = label[t[2]];
+        if (l0 == l1 && l1 == l2) continue;
+        if (l0 != l1 && l1 != l2 && l0 != l2) {
+            // Junction: the point of the triangle's plane equally near all three seeds.
+            const Vec3 q0 = Q[t[0]], e1 = Q[t[1]] - q0, e2 = Q[t[2]] - q0;
+            const Vec3 sa = seeds[l0], sb = seeds[l1], sc = seeds[l2];
+            const Vec3 A1 = (sb - sa) * 2.0f, A2 = (sc - sa) * 2.0f;
+            const float c1 = length2(sb) - length2(sa) - dot(A1, q0), c2 = length2(sc) - length2(sa) - dot(A2, q0);
+            const float m00 = dot(A1, e1), m01 = dot(A1, e2), m10 = dot(A2, e1), m11 = dot(A2, e2);
+            const float det = m00 * m11 - m01 * m10;
+            float al = 1.0f / 3, be = 1.0f / 3;
+            if (std::fabs(det) > 1e-12f * (std::fabs(m00 * m11) + std::fabs(m01 * m10) + 1e-30f)) {
+                al = (c1 * m11 - m01 * c2) / det;
+                be = (m00 * c2 - m10 * c1) / det;
+                al = std::max(0.0f, al);
+                be = std::max(0.0f, be);
+                if (al + be > 1) {
+                    const float s = 1 / (al + be);
+                    al *= s, be *= s;
+                }
+            }
+            const uint32_t j = uint32_t(P.size());
+            const Vec3 v0 = V[t[0]];
+            P.push_back(v0 + (V[t[1]] - v0) * al + (V[t[2]] - v0) * be);
+            PN.push_back(normalize(N[t[0]] * (1 - al - be) + N[t[1]] * al + N[t[2]] * be));
+            ++out.junctions;
+            for (int k = 0; k < 3; ++k) seg.push_back({j, pointOnEdge(t[size_t(k)], t[size_t((k + 1) % 3)])});
+        } else {
+            uint32_t e[2];
+            int ne = 0;
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t u = t[size_t(k)], v = t[size_t((k + 1) % 3)];
+                if (label[u] != label[v]) e[ne++] = pointOnEdge(u, v);
+            }
+            if (ne == 2) seg.push_back({e[0], e[1]});
+        }
+    }
+
+    // Chain segments into curves between junctions (or closed loops), then simplify.
+    auto chain = [&](const std::vector<Vec3>& P, const std::vector<Vec3>& PN,
+                     const std::vector<std::array<uint32_t, 2>>& seg, float minLength, float tol,
+                     std::vector<TraceCurve>& curves) {
+        const float tol2 = tol * tol;
+        const size_t np = P.size();
+        std::vector<uint32_t> start(np + 1, 0), adj(2 * seg.size());
+        for (const auto& s : seg) ++start[s[0] + 1], ++start[s[1] + 1];
+        for (size_t i = 0; i < np; ++i) start[i + 1] += start[i];
+        {
+            std::vector<uint32_t> fill(start.begin(), start.end() - 1);
+            for (uint32_t s = 0; s < seg.size(); ++s) adj[fill[seg[s][0]]++] = s, adj[fill[seg[s][1]]++] = s;
+        }
+        auto degree = [&](uint32_t p) { return start[p + 1] - start[p]; };
+        std::vector<uint8_t> used(seg.size(), 0);
+        auto emit = [&](std::vector<uint32_t>& ids, bool closed) {
+            if (ids.size() < 2) return;
+            std::vector<Vec3> pts(ids.size());
+            float len = 0;
+            for (size_t i = 0; i < ids.size(); ++i) {
+                pts[i] = P[ids[i]];
+                if (i > 0) len += length(pts[i] - pts[i - 1]);
+            }
+            if (len < minLength) return;
+            std::vector<uint8_t> keep(ids.size(), 0);
+            keep.front() = keep.back() = 1;
+            if (closed && ids.size() > 3) {
+                // Split the loop at its farthest point from the start, so both halves simplify.
+                size_t far = 0;
+                for (size_t i = 1; i < pts.size(); ++i)
+                    if (length2(pts[i] - pts[0]) > length2(pts[far] - pts[0])) far = i;
+                keep[far] = 1;
+                simplifyRange(pts, 0, far, tol2, keep);
+                simplifyRange(pts, far, pts.size() - 1, tol2, keep);
+            } else {
+                simplifyRange(pts, 0, pts.size() - 1, tol2, keep);
+            }
+            TraceCurve c;
+            c.closed = closed;
+            for (size_t i = 0; i < ids.size(); ++i)
+                if (keep[i] && !(closed && i + 1 == ids.size())) {
+                    c.points.push_back(P[ids[i]]);
+                    c.normals.push_back(PN[ids[i]]);
+                }
+            if (c.points.size() >= 2) curves.push_back(std::move(c));
+        };
+        auto walk = [&](uint32_t from, uint32_t s0, std::vector<uint32_t>& ids) {
+            ids.assign(1, from);
+            uint32_t p = from, s = s0;
+            for (;;) {
+                used[s] = 1;
+                const uint32_t q = seg[s][0] == p ? seg[s][1] : seg[s][0];
+                ids.push_back(q);
+                if (degree(q) != 2 || q == from) return;
+                const uint32_t s1 = adj[start[q]] == s ? adj[start[q] + 1] : adj[start[q]];
+                if (used[s1]) return;
+                p = q, s = s1;
+            }
+        };
+        std::vector<uint32_t> ids;
+        for (uint32_t p = 0; p < np; ++p) {
+            if (degree(p) == 2) continue;
+            for (uint32_t k = start[p]; k < start[p + 1]; ++k)
+                if (!used[adj[k]]) {
+                    walk(p, adj[k], ids);
+                    emit(ids, false);
+                }
+        }
+        for (uint32_t s = 0; s < seg.size(); ++s)
+            if (!used[s]) {
+                walk(seg[s][0], s, ids);
+                const bool closed = ids.size() > 2 && ids.back() == ids.front();
+                emit(ids, closed);
+            }
+    };
+    chain(P, PN, seg, 0.0f, tp.simplify, out.curves);
+
+    // Sharp edges: mesh edges whose two faces meet at more than creaseDeg.
+    if (tp.creaseDeg > 0) {
+        const float cosMax = std::cos(tp.creaseDeg * kPi / 180.0f);
+        std::unordered_map<uint64_t, uint32_t> firstFace;
+        firstFace.reserve(T.size() * 2);
+        std::vector<std::array<uint32_t, 2>> cseg;
+        auto faceNormal = [&](uint32_t f) {
+            const auto& t = T[f];
+            return normalize(cross(V[t[1]] - V[t[0]], V[t[2]] - V[t[0]]));
+        };
+        for (uint32_t f = 0; f < T.size(); ++f)
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t u = T[f][size_t(k)], v = T[f][size_t((k + 1) % 3)];
+                const auto [it, fresh] = firstFace.emplace(edgeKey(u, v), f);
+                if (!fresh && dot(faceNormal(it->second), faceNormal(f)) < cosMax) cseg.push_back({u, v});
+            }
+        // Keep whole connected crease lines that are long enough (a rounded or faceted rim
+        // zig-zags and branches, so its pieces between branch points are short).
+        std::vector<uint32_t> parent(nv);
+        for (uint32_t i = 0; i < nv; ++i) parent[i] = i;
+        auto find = [&](uint32_t a) {
+            while (parent[a] != a) a = parent[a] = parent[parent[a]];
+            return a;
+        };
+        for (const auto& e : cseg) parent[find(e[0])] = find(e[1]);
+        std::unordered_map<uint32_t, float> compLength;
+        for (const auto& e : cseg) compLength[find(e[0])] += length(V[e[0]] - V[e[1]]);
+        std::vector<std::array<uint32_t, 2>> kept;
+        for (const auto& e : cseg)
+            if (compLength[find(e[0])] >= tp.creaseMinLength) kept.push_back(e);
+        chain(V, N, kept, 0.0f, tp.creaseSimplify > 0 ? tp.creaseSimplify : tp.simplify, out.creases);
+    }
+    return out;
 }
 
 }  // namespace lat

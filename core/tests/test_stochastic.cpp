@@ -95,6 +95,36 @@ TEST_CASE("stochastic: voronoi foam, graded from paint, closing beams") {
     CHECK(graded.rep.warnings.size() < 10);
 }
 
+TEST_CASE("stochastic: closing beams keep a rod thinner than a cell in one piece") {
+    // A stiletto-like rod: seeds must not line up on its axis (rings only), and the pattern
+    // traced on its surface must tie the cells together.
+    const TriMesh rod = makeCylinder({0, 0, 0}, 2.5f, 30, 48);
+    Recipe r = foam();
+    r.cell = 4;
+    r.wall = 0.7f;
+    r.voxel = 0.12f;
+    r.closeBeams = true;
+    Result res = run(rod, r);
+    CHECK(res.check.watertight());
+    CHECK(res.rep.closingBeams > 50);
+    // Connected pieces of the output (triangles sharing vertices).
+    const TriMesh m = weld(res.soup);
+    std::vector<uint32_t> parent(m.verts.size());
+    for (uint32_t i = 0; i < parent.size(); ++i) parent[i] = i;
+    auto find = [&](uint32_t a) {
+        while (parent[a] != a) a = parent[a] = parent[parent[a]];
+        return a;
+    };
+    for (const auto& t : m.tris) parent[find(t[0])] = find(t[1]), parent[find(t[1])] = find(t[2]);
+    size_t pieces = 0;
+    for (uint32_t i = 0; i < parent.size(); ++i) pieces += find(i) == i;
+    CHECK(pieces == 1);
+    // It reaches both ends.
+    const Box3 b = m.bounds();
+    CHECK(b.lo.z < 0.5f);
+    CHECK(b.hi.z > 29.5f);
+}
+
 TEST_CASE("stochastic: voronoi cell walls perforate a thin plate straight through") {
     const TriMesh plate = makeBox({0, 0, 0}, {40, 40, 3});
     Recipe r = foam();

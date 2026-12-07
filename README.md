@@ -28,8 +28,13 @@ $B run bracket.stl -o bracket_lattice.stl --preset 316L --cell 5 --wall 0.45 \
    --paint seed:30,0,18 --solid-pad 1.5 --grade paint:1.0:0.45:15
 
 $B info bracket_lattice.stl          # watertight check, volume, size
-python3 tools/render_stl.py bracket_lattice.stl preview.png --clip "z>18"   # section preview
+$B render bracket_lattice.stl -o preview.png --clip "z>18"   # section preview
 ```
+
+`latticer render` is a CPU preview renderer (z-buffer, smooth normals, ambient occlusion and
+a shadow map, supersampled; a few seconds for millions of triangles), so fine struts and the
+cavities between them read properly. `--fov 30 --zoom 3 --target X,Y,Z` gives perspective
+close-ups, `--clip "x<0"` cuts a side away, `--overhang 0,0,1:45` tints overhangs red.
 
 Support-free lattices for metal, for a chosen print direction:
 
@@ -38,7 +43,7 @@ $B lattices                                   # gallery + which are support-free
 $B run part.stl -o out.stl --lattice bcc --cell 6 --wall 0.8 --support-free --build-dir 0,0,1
 $B run part.stl -o out.stl --lattice gyroid --support-free      # TPMS: via the overhang guard
 $B run part.stl -o out.stl --lattice octet --guard              # guard without the transform
-python3 tools/render_stl.py out.stl check.png --overhang 0,0,1:45   # overhangs in red
+$B render out.stl -o check.png --overhang 0,0,1:45   # overhangs in red
 ```
 
 With an overhang limit set (316L: 45°), meshing runs in build-direction layers and every
@@ -87,9 +92,27 @@ $B run wall.stl -o out.stl --mode lattice --lattice voronoi-cells --cell 7 --wal
 ```
 
 Seeds near the surface are mirrored across it, so the cells end exactly on the part's
-faces: beams end *on* the surface, `--close-beams` traces the cell pattern on every face
-(with ribs along sharp edges), and in walls thinner than a cell the seeds sit on the
-mid-surface, so the holes go straight through. `--seed N` gives another random layout.
+faces and beams end *on* the surface. In walls thinner than a cell the seeds sit on the
+mid-surface, so the holes go straight through (not in rods, which would leave only rings).
+`--seed N` gives another random layout.
+
+`--close-beams` traces the cell pattern on the part's surface itself: the mesh is refined
+and a beam runs wherever the nearest seed changes (the restricted Voronoi diagram), so the
+net follows curved panels, thin walls and rods exactly, and every edge the surface cuts
+ends on a junction of it: no dangling ends, no gaps. Sharp edges of the part (faces meeting
+at more than 30°, `--crease DEG`) get a border beam, so a net ending at a rim is closed
+like lace. Toned from several painted spots, this gives an organic graded net over a whole
+part:
+
+```sh
+# Voronoi lace over the whole part: 2.6 mm cells at two painted spots, 6 mm away from them.
+$B run bracket.stl -o lace.stl --mode lattice --lattice voronoi --close-beams --cell 6 \
+   --wall 0.9 --paint sphere:0,0,0:12 --paint sphere:60,30,20:12 \
+   --cell-grade paint:2.6:6:18 --grade paint:0.6:0.9:18
+$B render lace.stl -o lace.png --az 35 --el 28 --fov 28
+```
+
+![Graded Voronoi lace with borders along the sharp edges](docs/renders/voronoi_lace.png)
 
 ![Graded Voronoi sole: open, and with closing beams (below, above)](docs/renders/voronoi_sole.png)
 

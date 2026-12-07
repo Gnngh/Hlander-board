@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "latticer/math.hpp"
+#include "latticer/mesh.hpp"
 
 namespace lat {
 
@@ -66,6 +67,38 @@ struct MirrorInfo {
 };
 VoronoiDiagram computeVoronoi(const std::vector<Vec3>& seeds, const Box3& domain, int threads = 0,
                               const MirrorInfo* mirror = nullptr);
+
+// The Voronoi diagram of `seeds` traced on a closed surface (the restricted Voronoi diagram's
+// curves): where the nearest seed changes. Exact up to the mesh resolution on any shape (curved
+// panels, thin walls, rods), and consistent with the 3D diagram: a Voronoi edge that crosses
+// the surface does so at a junction of the trace. The mesh is refined until no edge is longer
+// than `maxEdge`, so cells smaller than a facet still show; each curve between junctions is
+// simplified to within `simplify`.
+struct TraceCurve {
+    std::vector<Vec3> points;   // on the surface
+    std::vector<Vec3> normals;  // outward unit surface normals at the points
+    bool closed = false;        // a loop (last point joins the first)
+};
+struct SurfaceTraceParams {
+    float maxEdge = 1;
+    float simplify = 0.05f;
+    // Distances are measured after this linear map (e.g. the support-free build frame with the
+    // vertical squashed); seeds are given already mapped. Identity if empty.
+    std::function<Vec3(const Vec3&)> metric;
+    // Also trace the part's sharp edges (faces meeting at more than this angle; 0 = none):
+    // borders where a net meets a rim. Pieces shorter than creaseMinLength are left out.
+    float creaseDeg = 0;
+    float creaseMinLength = 0;
+    float creaseSimplify = 0;  // tolerance for crease lines (they zig-zag along facets); <=0 = simplify
+};
+struct SurfaceTrace {
+    std::vector<TraceCurve> curves;
+    std::vector<TraceCurve> creases;  // sharp edges (creaseDeg > 0)
+    size_t junctions = 0;      // points where three cells meet on the surface
+    size_t refinedTriangles = 0;
+};
+SurfaceTrace traceVoronoiOnSurface(const TriMesh& mesh, const std::vector<Vec3>& seeds,
+                                   const SurfaceTraceParams& params, int threads = 0);
 
 // Pointed-cell gauge for Voronoi walls that print without supports. The "distance" from a
 // seed to a point at height h above it (along `up`) and rho across is

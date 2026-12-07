@@ -47,6 +47,9 @@ struct PipelineReport {
     // Stochastic lattices.
     size_t seeds = 0;
     size_t beams = 0;
+    size_t closingBeams = 0;      // Voronoi close-beams: beams along the surface pattern and creases
+    size_t traceJunctions = 0;    //   points where three cells meet on the surface
+    size_t creaseCurves = 0;      //   sharp edges of the part given a border
     size_t arches = 0;            // support-free Voronoi: flat edges made pointed arches
     size_t supportStruts = 0;     //   struts added under hanging nodes
     size_t unsupportedNodes = 0;  //   hanging nodes left to the guard

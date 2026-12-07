@@ -13,6 +13,7 @@
 
 #include "latticer/pipeline.hpp"
 #include "latticer/stl.hpp"
+#include "render.hpp"
 
 using namespace lat;
 
@@ -23,6 +24,7 @@ const char* kUsage = R"(latticer - lightweight lattice parts for SLS (PA12) and 
 Usage:
   latticer run <in.stl> -o <out.stl> [options]   build a latticed part
   latticer info <file.stl>                       mesh statistics and watertightness
+  latticer render <file.stl> -o <out.png>        preview image (occlusion + shadows), see below
   latticer gen <box|sphere|cylinder|bracket> <size_mm> -o <out.stl>
                                                  generate a test part
   latticer presets                               list process presets
@@ -49,6 +51,8 @@ Run options:
                             FAR over DIST mm (e.g. paint:2:6:15 = dense at a painted sole)
   --close-beams             voronoi in lattice mode: beams along the surface join the cut
                             beam ends (no dangling strut ends)
+  --crease DEG              with --close-beams: border beams along the part's sharp edges
+                            (faces meeting at more than DEG; default 30, 0 = none)
   --seed N                  random seed for stochastic lattices (default 1)
 Print orientation (the app's build-direction arrow):
   --build-dir X,Y,Z         "up" on the printer, away from the plate (default 0,0,1)
@@ -75,6 +79,18 @@ Quality / performance:
   --json FILE               write a JSON report
   --dry-run                 resolve settings and estimate size only
   --quiet                   no progress output
+
+Render options:
+  --size PX                 image size (default 1200)
+  --az DEG / --el DEG       camera azimuth around Z (0 = from +X) and elevation (default 35 / 25)
+  --fov DEG                 perspective with this field of view (default 0 = orthographic)
+  --zoom F                  closer (F > 1)
+  --target X,Y,Z            view centre (default: centre of the part)
+  --clip "x<V" | "z>V"      drop triangles past a plane (section / one side); repeatable
+  --overhang X,Y,Z:DEG      tint faces facing the plate flatter than DEG red (X,Y,Z = up)
+  --ao MM                   occlusion radius (default 1.2% of the diagonal, 0 = off)
+  --no-shadows              no shadow map
+  --supersample N           samples per pixel along each axis (default 2)
 )";
 
 [[noreturn]] void die(const std::string& msg) {
@@ -131,6 +147,56 @@ int cmdInfo(int argc, char** argv) {
     std::printf("  bounds         (%.2f, %.2f, %.2f) - (%.2f, %.2f, %.2f)\n", b.lo.x, b.lo.y, b.lo.z,
                 b.hi.x, b.hi.y, b.hi.z);
     std::printf("  volume         %.1f mm3\n  area           %.1f mm2\n", m.volume(), m.area());
+    return 0;
+}
+
+int cmdRender(int argc, char** argv) {
+    if (argc < 3) die("render needs a file");
+    RenderOptions o;
+    std::string out;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto next = [&]() -> std::string {
+            if (i + 1 >= argc) die(a + " needs a value");
+            return argv[++i];
+        };
+        if (a == "-o") out = next();
+        else if (a == "--size") o.size = int(toFloat(next(), "--size"));
+        else if (a == "--az") o.azimuthDeg = toFloat(next(), "--az");
+        else if (a == "--el") o.elevationDeg = toFloat(next(), "--el");
+        else if (a == "--fov") o.fovDeg = toFloat(next(), "--fov");
+        else if (a == "--zoom") o.zoom = toFloat(next(), "--zoom");
+        else if (a == "--target") o.hasTarget = true, o.target = toVec(next(), "--target");
+        else if (a == "--ao") o.aoRadius = toFloat(next(), "--ao");
+        else if (a == "--no-shadows") o.shadows = false;
+        else if (a == "--supersample") o.supersample = int(toFloat(next(), "--supersample"));
+        else if (a == "--threads") o.threads = int(toFloat(next(), "--threads"));
+        else if (a == "--clip") {
+            const std::string c = next();
+            if (c.size() < 3 || !std::strchr("xyz", c[0]) || (c[1] != '<' && c[1] != '>'))
+                die("--clip expects e.g. \"z>18\" (drops z > 18) or \"x<0\"");
+            o.clips.push_back({int(c[0] - 'x'), c[1] == '>', toFloat(c.substr(2), "--clip")});
+        } else if (a == "--overhang") {
+            const std::string v = next();
+            const size_t colon = v.find(':');
+            if (colon == std::string::npos) die("--overhang expects X,Y,Z:DEG");
+            o.overhang = true;
+            o.overhangUp = toVec(v.substr(0, colon), "--overhang");
+            o.overhangDeg = toFloat(v.substr(colon + 1), "--overhang");
+        } else die("unknown render option '" + a + "'");
+    }
+    if (out.empty()) die("render needs -o <out.png>");
+    if (o.size < 16 || o.size > 8192) die("--size must be 16..8192");
+    if (o.supersample < 1 || o.supersample > 4) die("--supersample must be 1..4");
+    const auto t0 = std::chrono::steady_clock::now();
+    RenderStats st;
+    const std::vector<uint8_t> rgb = renderSoup(readStl(argv[2]), o, &st);
+    writePng(out, rgb.data(), o.size, o.size);
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("%s: %s triangles, occlusion radius %.2f mm", out.c_str(), human(double(st.triangles)).c_str(),
+                double(st.aoRadius));
+    if (o.overhang) std::printf(", %zu overhang triangles", st.overhangTriangles);
+    std::printf(" (%.1f s)\n", secs);
     return 0;
 }
 
@@ -247,6 +313,7 @@ int cmdRun(int argc, char** argv) {
             else r.cellRamp = {src, nearV, farV, dist};
         }
         else if (a == "--close-beams") r.closeBeams = true;
+        else if (a == "--crease") r.creaseDeg = toFloat(next(), "--crease");
         else if (a == "--seed") r.randomSeed = uint32_t(toFloat(next(), "--seed"));
         else if (a == "--paint") {
             PaintRule rule;
@@ -347,8 +414,11 @@ int cmdRun(int argc, char** argv) {
         std::printf("Cells     %.2f -> %.2f mm over %.1f mm from %s\n", rc.cellRamp.nearCell, rc.cellRamp.farCell,
                     rc.cellRamp.distance, rc.cellRamp.source == WallRamp::Source::Skin ? "skin" : "painted surface");
     if (rep.seeds) {
-        std::printf("Random    %zu seeds, %zu beams%s (%.1f s)\n", rep.seeds, rep.beams,
-                    rc.closeBeams && rc.lattice == LatticeType::Voronoi ? " (incl. closing beams along the surface)" : "", rep.secondsLattice);
+        std::printf("Random    %zu seeds, %zu beams (%.1f s)\n", rep.seeds, rep.beams, rep.secondsLattice);
+        if (rc.closeBeams && rc.lattice == LatticeType::Voronoi)
+            std::printf("Surface   %zu closing beams trace the cells on the surface (%zu junctions)%s\n",
+                        rep.closingBeams, rep.traceJunctions,
+                        rep.creaseCurves ? (", " + std::to_string(rep.creaseCurves) + " sharp edges bordered").c_str() : "");
         if (rc.supportFree && rc.lattice == LatticeType::Voronoi)
             std::printf("Support   %zu flat edges made pointed arches, %zu struts under hanging nodes, %zu left "
                         "to the guard; every beam >= %.0f deg\n",
@@ -407,6 +477,7 @@ int main(int argc, char** argv) {
     try {
         if (cmd == "run") return cmdRun(argc, argv);
         if (cmd == "info") return cmdInfo(argc, argv);
+        if (cmd == "render") return cmdRender(argc, argv);
         if (cmd == "gen") return cmdGen(argc, argv);
         if (cmd == "presets") return cmdPresets();
         if (cmd == "lattices") return cmdLattices(argc, argv);

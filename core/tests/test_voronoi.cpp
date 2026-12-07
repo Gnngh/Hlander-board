@@ -355,3 +355,101 @@ TEST_CASE("mirrored seeds: cells tile the part and every cut edge meets the surf
                 if (a != b && e.s[b] >= mirror.interior) CHECK(mirror.family(e.s[b]) != int64_t(e.s[a]));
     for (const auto& [i, j] : vd.pairs) CHECK(j < mirror.interior || mirror.family(j) == int64_t(i));
 }
+
+TEST_CASE("surface trace: curves are equidistant to two seeds and meet where Voronoi edges cross") {
+    const Box3 box({0, 0, 0}, {10, 10, 10});
+    const TriMesh mesh = makeBox(box.lo, box.hi);
+    SeedParams sp;
+    sp.domain = box.padded(-0.5f);
+    sp.minSpacing = sp.maxSpacing = 3;
+    sp.randomSeed = 5;
+    const std::vector<Vec3> seeds = poissonSeeds(sp);
+    SurfaceTraceParams tp;
+    tp.maxEdge = 0.25f;
+    tp.simplify = 0;  // raw points
+    const SurfaceTrace tr = traceVoronoiOnSurface(mesh, seeds, tp, 4);
+    CHECK(!tr.curves.empty());
+    CHECK(tr.creases.empty());
+
+    auto twoNearest = [&](const Vec3& p, float& d1, float& d2) {
+        d1 = d2 = 1e30f;
+        for (const auto& s : seeds) {
+            const float d = length(p - s);
+            if (d < d1) d2 = d1, d1 = d;
+            else if (d < d2) d2 = d;
+        }
+    };
+    auto onSurface = [&](const Vec3& p) {
+        float m = 1e30f;
+        for (int a = 0; a < 3; ++a) m = std::min({m, std::fabs(p[a] - box.lo[a]), std::fabs(p[a] - box.hi[a])});
+        return m < 1e-4f;
+    };
+    size_t points = 0, exact = 0;
+    std::vector<Vec3> ends;
+    for (const auto& c : tr.curves) {
+        CHECK(c.points.size() == c.normals.size());
+        for (size_t i = 0; i < c.points.size(); ++i) {
+            CHECK(onSurface(c.points[i]));
+            CHECK_NEAR(length(c.normals[i]), 1.0, 1e-3);
+            float d1, d2;
+            twoNearest(c.points[i], d1, d2);
+            ++points;
+            exact += d2 - d1 < 1e-3f;
+            CHECK(d2 - d1 < tp.maxEdge);
+        }
+        if (!c.closed) ends.push_back(c.points.front()), ends.push_back(c.points.back());
+    }
+    // The rest sit next to junctions, where a third seed is nearer between two mesh vertices:
+    // off by less than a mesh edge (checked above).
+    CHECK(exact > 0.93 * double(points));
+
+    // Every Voronoi edge that crosses the surface does so at a junction of the trace.
+    const VoronoiDiagram vd = computeVoronoi(seeds, box.padded(6), 4);
+    size_t crossings = 0;
+    for (const auto& e : vd.edges) {
+        // Crossing points of the segment with the box surface (entry / exit).
+        float t0 = 0, t1 = 1;
+        const Vec3 d = e.b - e.a;
+        bool hit = true;
+        for (int a = 0; a < 3 && hit; ++a) {
+            if (std::fabs(d[a]) < 1e-9f) {
+                hit = e.a[a] >= box.lo[a] && e.a[a] <= box.hi[a];
+                continue;
+            }
+            float ta = (box.lo[a] - e.a[a]) / d[a], tb = (box.hi[a] - e.a[a]) / d[a];
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+            hit = t0 <= t1;
+        }
+        if (!hit) continue;
+        for (float t : {t0, t1}) {
+            if (t <= 0 || t >= 1) continue;  // that end is inside the box
+            const Vec3 p = e.a + d * t;
+            float best = 1e30f;
+            for (const auto& q : ends) best = std::min(best, length(q - p));
+            CHECK(best < 2 * tp.maxEdge);
+            ++crossings;
+        }
+    }
+    CHECK(crossings > 20);
+    CHECK_NEAR(double(tr.junctions), double(crossings), 0.03 * double(crossings) + 2);
+}
+
+TEST_CASE("surface trace: creases follow a box's edges, none on a sphere") {
+    const TriMesh cube = makeBox({0, 0, 0}, {10, 10, 10});
+    const std::vector<Vec3> seeds = {{3, 3, 3}, {7, 7, 7}};
+    SurfaceTraceParams tp;
+    tp.maxEdge = 1;
+    tp.creaseDeg = 30;
+    tp.creaseMinLength = 2;
+    const SurfaceTrace tr = traceVoronoiOnSurface(cube, seeds, tp);
+    double total = 0;
+    for (const auto& c : tr.creases) {
+        for (size_t i = 0; i + 1 < c.points.size(); ++i) total += length(c.points[i + 1] - c.points[i]);
+        if (c.closed) total += length(c.points.front() - c.points.back());
+    }
+    CHECK_NEAR(total, 120.0, 0.5);  // twelve 10 mm edges
+    const SurfaceTrace sphere = traceVoronoiOnSurface(makeSphere({5, 5, 5}, 5, 4), seeds, tp);
+    CHECK(sphere.creases.empty());
+    CHECK(!sphere.curves.empty());  // the two seeds' cells meet in a ring
+}

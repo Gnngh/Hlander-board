@@ -160,6 +160,8 @@ usable with every modifier (toning, painting, transforms, overhang guard).
   flat edges become pointed arches and hanging nodes get struts; the cells grow
   pointed (gothic) roofs over vertical walls, so a perforated wall gets tall
   holes with pointed tops
+- ✅ Voronoi lace over a whole part: graded from several painted spots, the
+  pattern traced exactly on the surface, borders along sharp edges *(M2)*
 - Voronoi toned along an axis or from a point; Voronoi on the surface only
   (skin perforation of a thick part)
 
@@ -330,9 +332,20 @@ library B still use their analytic periodic field; moving them onto the engine
   neighbour and the neighbour's mirror always lie on one circle, which makes every
   surface vertex degenerate; each mirror is pushed out by its own tiny amount
   (< 1 µm) to break the tie.
-- **Closing beams** (`--close-beams`): the cell faces on the surface give its
-  Voronoi pattern; those edges become beams lying r under the surface (along a
-  sharp edge, offset along the bisector).
+- **Closing beams** (`--close-beams`): the pattern is traced on the part's mesh
+  itself (restricted Voronoi diagram): the mesh is refined to 0.3 × the smallest
+  cell, each vertex labelled with its nearest seed, and a beam runs where labels
+  change (equidistant points on mesh edges, three-seed junctions inside
+  triangles), chained and simplified. The 3D diagram is then built *without*
+  mirrors, so each edge the surface cuts runs on to a junction of the trace: no
+  dangling ends on curved panels, no gaps in rods (a stiletto heel with mirrored
+  seeds lost its middle and left stubs along a rim). Beams sit r under the
+  surface. Sharp edges (faces meeting at > 30°, whole crease lines at least a
+  cell long) get a border beam, so a net ending at a rim is closed like lace.
+- **Seeds in rods:** growth stalls in features thinner than a cell, so a final
+  pass on a fine jittered grid starts a seed wherever there is room; a seed thin
+  in two directions (a rod) is not flattened onto a mid-surface (that lines
+  seeds up on the axis and leaves only rings).
 - **Thin walls:** a seed between two opposite faces closer than its cell size
   moves onto the mid-surface (crowded ones are thinned out), so the walls run
   square through the plate: mean wall tilt 0.016 vs. 0.158 without.
@@ -482,7 +495,7 @@ cli/                  `latticer` command-line tool (Linux, for dev/testing)
 android/              Gradle project: Kotlin/Compose app + JNI bridge
   app/src/main/cpp/   JNI glue, links core
 samples/              test parts (STL/STEP) + reference recipes
-tools/                render_stl.py (headless preview images)
+tools/                render_stl.py (quick point-splat previews; `latticer render` is the real one)
 docs/
 .github/workflows/    CI: core tests on Linux, APK build artifact
 PLAN.md
@@ -501,10 +514,11 @@ PLAN.md
 - Painted regions: selection rules (normal cone, tap-fill seed, sphere brush,
   box) → distance field → thickness toning, lattice alignment, solid pad.
 - Volume, mass, weight-saved stats; 316L/PA12 presets; printability warnings;
-  JSON report; preview renderer (`tools/render_stl.py`).
+  JSON report; preview renderer (`tools/render_stl.py`, now `latticer render`:
+  rasterizer with ambient occlusion and shadows).
 - 21 unit/integration tests (watertightness, seams, volumes, grading, paint).
-  42 by now, with support analysis, guard, beams, Voronoi and support-free
-  Voronoi.
+  45 by now, with support analysis, guard, beams, Voronoi, support-free
+  Voronoi and the surface trace.
 
 ### M2: Lattice library and toning (core + CLI)
 - Beam engine (§5a): ✅ beam graph → distance field with node fillets, tapered
