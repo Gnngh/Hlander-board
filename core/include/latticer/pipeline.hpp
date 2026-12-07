@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "latticer/layer_mesher.hpp"
 #include "latticer/mesher.hpp"
 #include "latticer/paint.hpp"
 #include "latticer/recipe.hpp"
@@ -37,6 +38,11 @@ struct PipelineReport {
     double overhangArea = 0;    // downward surfaces flatter than the limit
     double plateArea = 0;       // surfaces on the build plate
 
+    // Layer-by-layer support analysis (when meshed in build-direction layers) and the guard.
+    bool layered = false;
+    SupportStats support;
+    double guardMass = 0;       // g added by the overhang guard
+
     // Internals / performance.
     size_t fieldMemoryBytes = 0;
     double secondsFields = 0;
@@ -48,6 +54,9 @@ struct PipelineOptions {
     int threads = 0;
     bool dryRun = false;        // resolve + estimate only, no meshing
     int chunkCells = 48;
+    // Mesh in build-direction layers (support analysis + guard) when an overhang limit is set.
+    // false forces the chunked mesher (no layer analysis, no guard).
+    bool layers = true;
 };
 
 PipelineReport runPipeline(const TriMesh& part, const std::vector<uint32_t>& painted,

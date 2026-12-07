@@ -108,6 +108,7 @@ struct Frame {
         Vec3 d = p - origin;
         return {dot(axisX, d), dot(axisY, d), dot(axisZ, d)};
     }
+    Vec3 toWorld(const Vec3& l) const { return origin + axisX * l.x + axisY * l.y + axisZ * l.z; }
     // Build an orthonormal frame whose Z axis is `normal`.
     static Frame fromNormal(const Vec3& origin, const Vec3& normal) {
         Frame f;

@@ -163,14 +163,36 @@ PipelineReport runPipeline(const TriMesh& part, const std::vector<uint32_t>& pai
     }
 
     const auto t1 = std::chrono::steady_clock::now();
-    rep.mesh = meshField(prog, ctx, mp, checkedSink,
-                         [&](const Box3& box) { return partField.boxOutside(box); }, progress);
+    const ChunkSkip skip = [&](const Box3& box) { return partField.boxOutside(box); };
+    rep.layered = opt.layers && rep.overhangChecked;
+    if (rep.resolved.guard && !rep.layered)
+        throw std::invalid_argument("the overhang guard needs layer meshing (an overhang limit)");
+    if (rep.layered) {
+        // Grid aligned with the build direction: every grid layer is a printer layer.
+        LayerMeshParams lp;
+        lp.frame = buildFrame(up);
+        Box3 local;
+        for (const auto& v : part.verts) local.expand(lp.frame.toLocal(v));
+        lp.localDomain = local.padded(2 * r.voxel);
+        lp.voxel = r.voxel;
+        lp.threads = opt.threads;
+        lp.support.analyze = true;
+        lp.support.guard = rep.resolved.guard;
+        lp.support.overhangDeg = rep.resolved.overhangDeg;
+        lp.support.guardDeg = rep.resolved.guardDeg;
+        lp.support.plateZ = local.lo.z;
+        lp.support.part = &partField;
+        rep.mesh = meshFieldLayered(prog, ctx, lp, checkedSink, &rep.support, skip, progress);
+    } else {
+        rep.mesh = meshField(prog, ctx, mp, checkedSink, skip, progress);
+    }
     rep.secondsMeshing = secondsSince(t1);
 
     const double density = rep.resolved.preset.density / 1000.0;  // g/mm^3
     rep.partMass = rep.partVolume * density;
     rep.outputMass = rep.mesh.volume * density;
     rep.weightSaved = rep.partVolume > 0 ? 1.0 - rep.mesh.volume / rep.partVolume : 0.0;
+    rep.guardMass = rep.support.addedVolume * density;
     return rep;
 }
 
@@ -196,6 +218,14 @@ std::string reportToJson(const PipelineReport& r) {
     o << "  \"overhang_limit_deg\": " << r.resolved.overhangDeg << ",\n";
     o << "  \"overhang_area_mm2\": " << r.overhangArea << ",\n";
     o << "  \"down_facing_area_mm2\": " << r.downFacingArea << ",\n";
+    o << "  \"layered\": " << (r.layered ? "true" : "false") << ",\n";
+    o << "  \"guard\": " << (r.resolved.guard ? "true" : "false") << ",\n";
+    o << "  \"guard_deg\": " << r.resolved.guardDeg << ",\n";
+    o << "  \"unsupported_area_mm2\": " << r.support.unsupportedArea << ",\n";
+    o << "  \"residual_interior_mm2\": " << r.support.residualInterior << ",\n";
+    o << "  \"residual_exterior_mm2\": " << r.support.residualExterior << ",\n";
+    o << "  \"guard_volume_mm3\": " << r.support.addedVolume << ",\n";
+    o << "  \"guard_mass_g\": " << r.guardMass << ",\n";
     o << "  \"form\": \"" << (rc.form == LatticeForm::Sheet ? "sheet" : "network") << "\",\n";
     o << "  \"cell_mm\": " << rc.cell << ",\n";
     o << "  \"wall_mm\": " << rc.wall << ",\n";

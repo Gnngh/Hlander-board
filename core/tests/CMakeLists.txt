@@ -5,6 +5,7 @@ add_executable(latticer_tests
   test_mesher.cpp
   test_pipeline.cpp
   test_lattices.cpp
+  test_support.cpp
 )
 target_link_libraries(latticer_tests PRIVATE latticer_core)
 add_test(NAME latticer_tests COMMAND latticer_tests)

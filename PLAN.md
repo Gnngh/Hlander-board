@@ -184,24 +184,48 @@ usable with every modifier (toning, painting, transforms, overhang guard).
 
 ### Overhang-safe mode (supportless 316L)
 
-**Status:** the support-free transform, computed eligibility, build-direction-aware
-lattices and the overhang measurement are done (see below). Two gaps remain,
-both found by measuring real output:
+**Status:** done in the core: support-free transform, computed eligibility,
+build-direction-aware lattices, overhang measurement, **layer-sweep support
+analysis** and the **overhang guard**. Remaining: the red overlay in the app,
+and closing open beams at the boundary (beam engine, M2).
+
+Two gaps showed up when measuring real output, and both are now handled:
 - **Ceilings:** in skin + infill mode, the skin's inner ceiling is flat and
   only touches beam tops (≈ the whole top face area is overhang).
-- **Mid-air starts:** in exposed-lattice mode, beams cut by the part
-  boundary can leave dangling stubs whose lowest point has nothing below. The
-  angle check doesn't catch these, since they're local minima, not shallow
-  surfaces.
+- **Mid-air starts:** beams cut by the part boundary, node tips and island
+  bottoms have nothing below them. A surface-angle check misses these, since
+  they're local minima, not shallow surfaces.
 
-Both are solved by the same **layer-sweep support analysis**: walking up
-the build direction, a solid voxel is "supported" only if supported material
-lies within the 45° cone below it. It reports unsupported regions exactly
-(overhangs *and* islands). The **overhang guard** then fixes them: small 45°
-cones under ceilings, and stubs either trimmed or joined to the boundary
-("closing open beams").
+**Layer-sweep support analysis.** Meshing runs in layers along the build
+direction (the grid is aligned with the arrow, so every grid layer is a printer
+layer). A solid point is *supported* if the layer below has material within the
+overhang reach `h / tan(limit)`, tested at sub-voxel accuracy. This reports
+shallow overhangs *and* islands, on the final geometry, as projected mm².
 
-Measured on an 18–24 mm cube (BCC, 6 mm cell, 0.8 mm beams):
+**Overhang guard** (on by default with *support-free*, `--guard` for any design).
+Pass A sweeps bottom-up and gives every unsupported point a straight gusset to the
+*highest material inside its downward cone* (slope = limit + 5°). "Landing points"
+propagate up through the layers, so the cone finds a beam that is coming towards
+the point a few layers down. Chasing the nearest beam per layer doesn't work: a
+50° beam moves away exactly as fast as a 50° ramp can follow (the first version did
+that and filled the whole cube). Pass B meshes design + gussets and re-checks every
+layer. Gussets stay inside the part. Whatever is left is reported as *inside the
+part* (should be ~0) or *on the part's outer surface*: that is the part's own
+orientation, which the guard deliberately doesn't change.
+
+Measured (316L, 45° limit, guard at 50°):
+
+| Case | Unsupported before | Guard adds | Left after |
+|---|---|---|---|
+| 24 mm cube, skin + SF BCC 4 mm (ceiling) | 309 mm² | 280 mm³ (2.2 g, +6%) | 0 |
+| 24 mm cube, skin + gyroid 5 mm, support-free | 513 mm² | 520 mm³ (4.1 g, +8%) | 0 |
+| 24 mm cube, exposed SF BCC | 1.8 mm² | 9 mm³ | 0.1 mm² |
+| 40 mm L bracket, skin + SF BCC, leg overhanging (−Y up) | 1053 mm² | 393 mm³ | 0 inside, 668 mm² outer surface (leg underside 672 mm²) |
+
+Cost: about 2× field evaluation with the guard (two passes). Without the guard,
+layered meshing is within ~20% of the chunked mesher, and the analysis comes for free.
+
+Earlier normal-angle measurements, on an 18–24 mm cube (BCC, 6 mm cell, 0.8 mm beams):
 - normal BCC (35° beams): 831 mm² overhang, 15% of the surface
 - support-free BCC (stretched 1.69×, 50° beams): 36 mm², 0.9%, only tiny
   specks where beams meet under nodes
@@ -221,19 +245,19 @@ without supports.
 
    So eligibility is *computed*, not hand-labelled. At 45° the eligible ones
    are BCC, BCC-Z, diamond-strut and rhombic (1.69× stretch), and FCC, FCC-Z,
-   octet and octahedron (1.19×). Not eligible: cubic (only pillars left),
-   Kelvin, and all TPMS. Every new strut lattice added to the library is
-   checked automatically, and Voronoi will get the same angle filter.
-2. **Overhang guard on any lattice.** A top-down layer sweep adds small 45°
-   cones under any remaining down-facing area. This matters for TPMS: every
-   TPMS surface mathematically has some points facing straight down. They are
-   tiny and usually print, but the guard *guarantees* the limit. It is a
-   z-ordered slab pass, so it fits the chunked mesher.
-3. **Verification.** ✅ Every export measures overhang area against the build
-   direction (excluding plate contact), and the preview renderer paints
-   violations red. Next: the layer-sweep support analysis above, and the same
-   red overlay in the app's viewport. The outer skin's own overhangs depend on part
-   orientation, which the user sets with the build-direction gizmo.
+   octet and octahedron (1.19×). Not eligible: cubic (only pillars left) and
+   Kelvin. Every new strut lattice added to the library is checked
+   automatically, and Voronoi will get the same angle filter.
+2. ✅ **Overhang guard on any lattice** (above). This is what makes TPMS
+   support-free: every TPMS surface has shallow down-facing patches somewhere,
+   and the guard thickens them into ≥50° gussets. In the gallery TPMS shows as
+   "support-free via guard".
+3. ✅ **Verification.** Every export measures overhang area by surface angle and
+   by layer support against the build direction (excluding plate contact), and
+   the preview renderer paints violations red. Next: the same red overlay in the
+   app's viewport (the layer check can feed it directly). The outer skin's own
+   overhangs depend on part orientation, which the user sets with the
+   build-direction gizmo.
 
 ## 5a. Reference looks → techniques
 
@@ -399,9 +423,9 @@ PLAN.md
 - **Cell-size toning** for TPMS and struts (phase-correct).
 - More TPMS (library A), conformal cylindrical and spherical mapping (E).
 - **Overhang-safe mode:** ✅ build direction, support-free transform and
-  computed eligibility, 10 strut lattices, overhang measurement. Next:
-  layer-sweep support analysis, ceiling cones / overhang guard, dangling-stub
-  closing.
+  computed eligibility, 10 strut lattices, overhang measurement, layer-sweep
+  support analysis, overhang guard (ceilings, TPMS, islands). Left for the beam
+  engine: closing open beams at the boundary.
 - Mesh simplification (meshoptimizer) on export: thin-walled lattices produce
   very large STLs (a 60 mm bracket ≈ 900 MB raw).
 

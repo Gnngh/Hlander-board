@@ -69,6 +69,9 @@ struct Recipe {
     float overhangDeg = -1;    // overhang limit from the plate; <0 = preset (0 = not checked)
     bool supportFree = false;  // transform the lattice so it prints without supports
     float supportFreeMarginDeg = 5;  // safety margin added to the limit for beams
+    // Overhang guard: adds small ramps/gussets under anything unsupported, inside the part.
+    int guard = -1;            // -1 = auto (on with supportFree), 0 = off, 1 = on
+    float guardDeg = -1;       // angle the guard builds at; <0 = limit + margin
 
     float voxel = 0;           // output grid spacing (mm); 0 = auto
     float partVoxel = 0;       // part distance-field spacing (mm); 0 = auto
@@ -84,6 +87,8 @@ struct ResolvedRecipe {
     bool usesPaint = false;
     Vec3 buildDir{0, 0, 1}; // normalised
     float overhangDeg = 0;  // resolved limit (0 = not checked)
+    bool guard = false;     // overhang guard on
+    float guardDeg = 0;
     // Strut lattices: beams actually used (after the support-free transform) and Z stretch.
     std::vector<Segment> beams;
     float zStretch = 1;

@@ -47,8 +47,11 @@ Run options:
 Print orientation (the app's build-direction arrow):
   --build-dir X,Y,Z         "up" on the printer, away from the plate (default 0,0,1)
   --support-free            make the lattice print without supports in that direction
-                            (strut lattices; removes flat beams, stretches the cell)
+                            (struts: removes flat beams, stretches the cell; all: guard on)
   --overhang DEG            overhang limit from the plate (default: preset, 316L = 45)
+  --guard / --no-guard      overhang guard: grow gussets under anything unsupported, inside
+                            the part (default: on with --support-free)
+  --guard-deg DEG           angle the guard builds at (default: limit + 5)
 Painted regions (S Pen emulation; repeat --paint to combine):
   --paint normal:nx,ny,nz[:deg]   faces pointing along a direction
   --paint seed:x,y,z[:deg]        tap-fill: the smooth face nearest a point
@@ -164,7 +167,7 @@ int cmdLattices(int argc, char** argv) {
     for (const auto& li : latticeCatalogue()) {
         std::string sf;
         if (li.family == LatticeFamily::Tpms) {
-            sf = "no (surfaces face down somewhere)";
+            sf = "via guard (thickens flat patches)";
         } else {
             auto beams = strutCell(li.type);
             SupportFreeResult r = makeSupportFree(beams, limit + 5);
@@ -238,6 +241,9 @@ int cmdRun(int argc, char** argv) {
         else if (a == "--build-dir") r.buildDir = toVec(next(), "--build-dir");
         else if (a == "--support-free") r.supportFree = true;
         else if (a == "--overhang") r.overhangDeg = toFloat(next(), "--overhang");
+        else if (a == "--guard") r.guard = 1;
+        else if (a == "--no-guard") r.guard = 0;
+        else if (a == "--guard-deg") r.guardDeg = toFloat(next(), "--guard-deg");
         else if (a == "--solid-pad") r.solidPad = toFloat(next(), "--solid-pad");
         else if (a == "--res") r.voxel = toFloat(next(), "--res");
         else if (a == "--part-res") r.partVoxel = toFloat(next(), "--part-res");
@@ -297,11 +303,14 @@ int cmdRun(int argc, char** argv) {
     const Vec3 bd = rep.resolved.buildDir;
     std::printf("Build     up = (%.2f, %.2f, %.2f)", bd.x, bd.y, bd.z);
     if (rep.resolved.overhangDeg > 0) std::printf(", overhang limit %.0f deg", rep.resolved.overhangDeg);
-    if (rc.supportFree)
+    if (rc.supportFree && strut)
         std::printf(", SUPPORT-FREE (cell stretched %.2fx up, %d flat beams removed, flattest beam %.0f deg)",
                     rep.resolved.zStretch, rep.resolved.removedBeams, rep.resolved.minBeamAngleDeg);
+    else if (rc.supportFree)
+        std::printf(", SUPPORT-FREE (upright lattice)");
     else if (strut)
         std::printf(", flattest beam %.0f deg", rep.resolved.minBeamAngleDeg);
+    if (rep.resolved.guard) std::printf(", guard at %.0f deg", rep.resolved.guardDeg);
     std::printf("\n");
     if (rc.ramp.source != WallRamp::Source::None)
         std::printf("Grading   wall %.2f -> %.2f mm over %.1f mm from %s\n", rc.ramp.nearWall,
@@ -327,6 +336,18 @@ int cmdRun(int argc, char** argv) {
                         "%.0f mm2 on the plate)\n",
                         rep.overhangArea, rep.resolved.overhangDeg,
                         total > 0 ? 100.0 * rep.overhangArea / total : 0.0, rep.downFacingArea, rep.plateArea);
+        }
+        if (rep.layered) {
+            const SupportStats& s = rep.support;
+            std::printf("Support   layer check: %.1f mm2 of the design has nothing within %.0f deg below it\n",
+                        s.unsupportedArea, rep.resolved.overhangDeg);
+            if (rep.resolved.guard)
+                std::printf("Guard     added %.1f mm3 (%.2f g); still unsupported: %.1f mm2 inside the part, "
+                            "%.1f mm2 on its outer surface\n",
+                            s.addedVolume, rep.guardMass, s.residualInterior, s.residualExterior);
+            else if (s.unsupportedArea > 0)
+                std::printf("          (%.1f mm2 inside the part, %.1f mm2 on its outer surface; --guard fixes "
+                            "the inside)\n", s.residualInterior, s.residualExterior);
         }
         std::printf("Time      %.1f s total (fields %.1f s, meshing %.1f s), field memory %.0f MB\n",
                     total, rep.secondsFields, rep.secondsMeshing, rep.fieldMemoryBytes / 1048576.0);

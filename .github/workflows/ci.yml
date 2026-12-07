@@ -24,3 +24,7 @@ jobs:
             --paint seed:20,0,12 --solid-pad 1.5 --grade paint:1.0:0.5:10 --json report.json
           ./build/cli/latticer info out.stl | tee info.txt
           grep -q "watertight     yes" info.txt
+          ./build/cli/latticer run bracket.stl -o sf.stl --lattice bcc --cell 4 --support-free \
+            --res 0.2 --json sf.json --quiet | tee sf.txt
+          grep -q "still unsupported: 0.0 mm2 inside the part" sf.txt
+          ./build/cli/latticer info sf.stl | grep -q "watertight     yes"

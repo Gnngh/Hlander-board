@@ -29,12 +29,21 @@ TEST_CASE("support-free transform") {
 
     CHECK(!makeSupportFree(strutCell(LatticeType::Cubic), 50).eligible);  // pillars only
 
+    // TPMS: support-free through the overhang guard (no transform of the surface itself).
     Recipe r;
     r.lattice = LatticeType::Gyroid;
     r.supportFree = true;
+    ResolvedRecipe rr = resolveRecipe(r);
+    CHECK(rr.guard);
+    CHECK_NEAR(rr.overhangDeg, 45.0, 1e-6);
+    CHECK_NEAR(rr.guardDeg, 50.0, 1e-6);
+    r.guard = 0;
+    CHECK(!resolveRecipe(r).guard);
+    // A strut lattice that cannot be transformed still refuses support-free mode.
+    r.lattice = LatticeType::Cubic;
     bool threw = false;
     try { resolveRecipe(r); } catch (const std::invalid_argument&) { threw = true; }
-    CHECK(threw);  // TPMS cannot be strictly support-free
+    CHECK(threw);
 }
 
 namespace {

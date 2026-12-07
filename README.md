@@ -34,10 +34,28 @@ Support-free lattices for metal, for a chosen print direction:
 ```sh
 $B lattices                                   # gallery + which are support-free at 45 deg
 $B run part.stl -o out.stl --lattice bcc --cell 6 --wall 0.8 --support-free --build-dir 0,0,1
+$B run part.stl -o out.stl --lattice gyroid --support-free      # TPMS: via the overhang guard
+$B run part.stl -o out.stl --lattice octet --guard              # guard without the transform
 python3 tools/render_stl.py out.stl check.png --overhang 0,0,1:45   # overhangs in red
 ```
 
+With an overhang limit set (316L: 45°), meshing runs in build-direction layers and every
+run reports how much of the design has nothing within 45° below it, layer by layer. That
+catches flat ceilings *and* mid-air starts (islands, node tips). The **overhang guard**
+(`--guard`, on with `--support-free`) grows straight gussets at limit + 5° from each
+unsupported point to the highest material in its cone below. It stays inside the part
+and re-checks the result:
+
+```
+Support   layer check: 308.7 mm2 of the design has nothing within 45 deg below it
+Guard     added 279.6 mm3 (2.22 g); still unsupported: 0.0 mm2 inside the part, 0.0 mm2 on its outer surface
+```
+
+Anything left "on its outer surface" is the part's own overhang: change the build direction.
+
 ![Normal BCC vs support-free BCC, overhangs in red](docs/renders/bcc_support_free.png)
+
+![Skin ceiling seen from below, without and with the overhang guard](docs/renders/ceiling_guard.png)
 
 Run `latticer help` for all options: lattice types (`gyroid`, `diamond`, `schwarzp`,
 `neovius`; `:sheet` or `:network`), modes (`shell`, `lattice`, `solid`), toning, painting

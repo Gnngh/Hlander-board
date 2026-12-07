@@ -65,7 +65,12 @@ ResolvedRecipe resolveRecipe(const Recipe& in) {
     if (length(r.buildDir) < 1e-6f) throw std::invalid_argument("build direction must be non-zero");
     rr.buildDir = normalize(r.buildDir);
     rr.overhangDeg = r.overhangDeg >= 0 ? r.overhangDeg : rr.preset.overhangDeg;
-    if (r.supportFree && rr.overhangDeg <= 0) rr.overhangDeg = 45.0f;
+    rr.guard = r.guard < 0 ? r.supportFree : r.guard > 0;
+    if ((r.supportFree || rr.guard) && rr.overhangDeg <= 0) rr.overhangDeg = 45.0f;
+    if (rr.overhangDeg >= 89.0f) throw std::invalid_argument("overhang limit must be below 89 deg");
+    rr.guardDeg = r.guardDeg > 0 ? r.guardDeg : std::min(rr.overhangDeg + r.supportFreeMarginDeg, 89.0f);
+    if (rr.guard && rr.guardDeg < rr.overhangDeg)
+        throw std::invalid_argument("guard angle must be at least the overhang limit");
 
     if (r.shell < 0) r.shell = rr.preset.shell;
     if (r.wall < 0) r.wall = strut ? rr.preset.minStrut * 1.3f : rr.preset.minWall * 1.25f;
@@ -87,12 +92,9 @@ ResolvedRecipe resolveRecipe(const Recipe& in) {
             rr.removedBeams = sf.removed;
         }
         rr.minBeamAngleDeg = minStrutAngleDeg(rr.beams, rr.zStretch);
-    } else if (r.supportFree && r.mode != DesignMode::Solid) {
-        throw std::invalid_argument(
-            "TPMS surfaces always contain small down-facing patches, so they cannot be made strictly "
-            "support-free; pick a strut lattice marked support-free in 'latticer lattices'");
     }
-
+    // TPMS in support-free mode: the lattice stays upright (spins about the build axis only)
+    // and the overhang guard thickens the shallow down-facing patches.
     const bool graded = r.ramp.source != WallRamp::Source::None;
     float minFeature = r.mode == DesignMode::Solid ? 1.0f : r.wall;
     float maxFeature = r.wall;
@@ -139,12 +141,15 @@ std::vector<std::string> validateRecipe(const ResolvedRecipe& rr, const Box3& bo
         if (rr.maxFeature > r.cell * 0.35f)
             w.push_back(fmt("beams %.2f mm are thick for a %.1f mm cell; openings may close up", rr.maxFeature, r.cell));
         if (rr.overhangDeg > 0 && !r.supportFree && rr.minBeamAngleDeg < rr.overhangDeg)
-            w.push_back(fmt("some beams are only %.0f deg above horizontal (limit %.0f deg): use support-free mode",
-                            rr.minBeamAngleDeg, rr.overhangDeg));
+            w.push_back(fmt("some beams are only %.0f deg above horizontal (limit %.0f deg): ", rr.minBeamAngleDeg,
+                            rr.overhangDeg) +
+                        (rr.guard ? "the guard adds gussets under them (support-free mode is lighter)"
+                                  : "use support-free mode or --guard"));
     }
-    if (r.supportFree && r.mode == DesignMode::ShellInfill)
-        w.push_back("support-free: the underside of the skin's ceiling must bridge between beam tops; "
-                    "check the overhang report (ceiling cones are planned)");
+    if (r.supportFree && !rr.guard && r.mode == DesignMode::ShellInfill)
+        w.push_back("support-free without the guard: the skin's ceiling has to bridge between beam tops");
+    if (r.supportFree && !strut && !rr.guard)
+        w.push_back("support-free TPMS without the guard: the sheets have shallow down-facing patches");
     if (!strut && r.form == LatticeForm::Sheet) {
         if (r.wall < p.minWall)
             w.push_back(fmt("wall %.2f mm is below the %.2f mm minimum for this process", r.wall, p.minWall));

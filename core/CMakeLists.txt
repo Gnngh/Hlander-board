@@ -4,6 +4,7 @@ add_library(latticer_core STATIC
   src/distance_field.cpp
   src/field.cpp
   src/lattices.cpp
+  src/layer_mesher.cpp
   src/mesh.cpp
   src/mesher.cpp
   src/paint.cpp
