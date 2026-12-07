@@ -191,6 +191,54 @@ without supports.
    export warns if any exist. The outer skin's own overhangs depend on part
    orientation, which the user sets with the build-direction gizmo.
 
+## 5a. Reference looks → techniques
+
+The user's reference images, and what the engine needs for each:
+
+| Look | Technique | Milestone |
+|---|---|---|
+| **Bike seat**: painted area solid, rest perforated by Voronoi | *Mask* (paint → keep solid through the thickness) + Voronoi surface/volume lattice in a thin shell, cells shrinking toward the mask edge | Mask ✅ M1 (via solid pad, gyroid demo), Voronoi M2 |
+| **Shoe soles**: Voronoi foam, dense at the painted soles | Voronoi with **toned seed density** from the painted region | M2 |
+| **Ball, perforated sheet** densifying toward one pole | TPMS sheet with cell-size + wall toning from a painted half | Wall ✅ M1, cell size M2 |
+| **Ball, triangulated struts** (geodesic look) | *Surface mesh lattice*: remesh the surface into near-equal triangles, turn edges into beams (plus optional inner layers) | M2 |
+| **Cone / cylinder** with full cells around and solid flanges | *Conformal* cylindrical lattice (cells wrap the axis) + masked flanges and bolt-hole rings | M2 |
+| **Tray**: hex/Voronoi panels, solid rim and screw bosses | 2.5D honeycomb or Voronoi extrusion + masked rim + keep-solid rings around holes | M2 |
+| **Dense strut block** | Unit-cell strut lattices (BCC, octet, …) | M2 |
+| **"Closing open beams"** cube with a spherical cut | Beams clipped by the part are joined by new beams running *along the surface*, so there are no dangling strut ends | M2 |
+
+### Beam engine (M2 core)
+
+Strut, Voronoi, surface-mesh and conformal lattices all come down to one thing:
+a **graph of beams** (segments with radius at each end), turned into a
+distance field.
+
+- **Generators:**
+  - Unit-cell tiling for library B, optionally mapped through cylindrical or
+    spherical coordinates.
+  - 3D Voronoi from Poisson-disk seeds whose spacing follows a field
+    (toning).
+  - Surface remesh edges (geodesic ball).
+- **Boundary closing:** beams are clipped at the part surface, and the clip
+  points are connected along the surface (the Voronoi cell faces meet the
+  surface along polylines). No dangling ends.
+- **Field:** capsule/cone distance with a smooth union at the nodes (fillets),
+  looked up through a BVH of beams. It plugs into the existing IR as a new op,
+  so it combines with shells, masks, toning and the overhang guard.
+- **Overhang filter:** beams flatter than the limit are removed or rerouted in
+  overhang-safe mode.
+
+### Masking (paint = keep solid)
+- ✅ M1: `solid pad`. Material within *N* mm of the painted surface stays
+  solid. Setting *N* ≥ the wall thickness masks straight through a thin part
+  (seat demo).
+- M2: *through-thickness mask* with crisp side walls. The paint label is
+  projected across the thickness, and the volume is split by nearest-label,
+  so the solid/lattice border runs perpendicular to the surface instead of
+  rounding outward by *N*.
+- M2: *rings around holes/bosses* (tray screw points) and a *solid rim* option.
+- Painting granularity: big CAD triangles can't be half-painted, so the app
+  subdivides the input locally to brush resolution before painting.
+
 ## 6. Architecture
 
 ```
@@ -299,8 +347,10 @@ PLAN.md
 - 21 unit/integration tests (watertightness, seams, volumes, grading, paint).
 
 ### M2: Lattice library and toning (core + CLI)
-- Strut-lattice engine: beam segments → capsule distance field with node
-  fillets, tapered and toned diameters. All of library B.
+- Beam engine (§5a): beam graph → distance field with node fillets, tapered
+  and toned diameters, boundary closing. All of library B.
+- Surface-mesh lattices (geodesic ball) and through-thickness masks, hole rings,
+  solid rim.
 - Voronoi foam (struts and cells) with **toned seed density**.
 - **Cell-size toning** for TPMS and struts (phase-correct).
 - More TPMS (library A), conformal cylindrical and spherical mapping (E).

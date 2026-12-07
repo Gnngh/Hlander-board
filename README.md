@@ -33,6 +33,6 @@ Run `latticer help` for all options: lattice types (`gyroid`, `diamond`, `schwar
 `neovius`; `:sheet` or `:network`), modes (`shell`, `lattice`, `solid`), toning, painting
 rules, resolution, JSON report.
 
-| Section of a toned gyroid bracket | Ball toned from a painted half |
-|---|---|
-| ![](docs/renders/bracket_section.png) | ![](docs/renders/ball_toned.png) |
+| Section of a toned gyroid bracket | Ball toned from a painted half | Seat-like plate: painted strip masked solid |
+|---|---|---|
+| ![](docs/renders/bracket_section.png) | ![](docs/renders/ball_toned.png) | ![](docs/renders/seat_masked.png) |
